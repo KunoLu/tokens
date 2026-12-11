@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveMessages } from "./messages";
+import wrappedEn from "./messages/wrapped/en";
+import wrappedZh from "./messages/wrapped/zh-CN";
+import wrappedJa from "./messages/wrapped/ja";
 
 /**
  * `TranslationKey` is a plain string on purpose (see translate.ts), so a typo'd
@@ -26,7 +29,7 @@ function* walk(dir: string): Generator<string> {
   }
 }
 
-const KEY_PATTERN = /["'`]((?:nav|common|leaderboard|teamboard|profile|settings|meta|footer|errors|docs|legal|auth|teams)\.[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)["'`]/g;
+const KEY_PATTERN = /["'`]((?:nav|common|leaderboard|teamboard|profile|settings|meta|footer|errors|docs|legal|auth|teams|og|wrapped)\.[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)*)["'`]/g;
 
 function collectKeys(): Set<string> {
   const keys = new Set<string>();
@@ -69,6 +72,25 @@ describe("catalogue coverage", () => {
     for (const key of forkKeys) {
       expect(typeof readPath(zh, key), `zh-CN missing ${key}`).toBe("string");
       expect(typeof readPath(ja, key), `ja missing ${key}`).toBe("string");
+    }
+  });
+
+  test("wrapped namespace has complete zh-CN and ja translations", () => {
+    const collectLeafKeys = (obj: Record<string, unknown>, prefix = ""): string[] => {
+      const out: string[] = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const next = prefix ? `${prefix}.${k}` : k;
+        if (typeof v === "string") out.push(next);
+        else if (v && typeof v === "object") out.push(...collectLeafKeys(v as Record<string, unknown>, next));
+      }
+      return out;
+    };
+
+    const enLeaves = collectLeafKeys(wrappedEn as unknown as Record<string, unknown>);
+    expect(enLeaves.length).toBeGreaterThan(100);
+    for (const key of enLeaves) {
+      expect(typeof readPath(wrappedZh, key), `wrapped zh-CN missing ${key}`).toBe("string");
+      expect(typeof readPath(wrappedJa, key), `wrapped ja missing ${key}`).toBe("string");
     }
   });
 

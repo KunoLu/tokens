@@ -5,6 +5,7 @@ import { authenticatePersonalToken } from "@/lib/auth/personalTokens";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { db, submissions, submittedDevices } from "@/lib/db";
 import { normalizeUsernameCacheKey, revalidateUsernamePaths } from "@/lib/db/usernameLookup";
+import { revalidateWrappedCache } from "@/lib/wrapped/cache";
 import { getBearerToken } from "../../../../lib/auth/bearerToken";
 
 async function resolveUser(request: Request): Promise<{ id: string; username: string } | null> {
@@ -53,6 +54,7 @@ export async function DELETE(request: Request) {
       revalidateTag(`embed-user:${usernameCacheKey}`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:tokens`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:cost`, "max");
+      revalidateWrappedCache(user.username);
     } catch (cacheError) {
       console.error("Public cache invalidation failed after deletion:", cacheError);
     }

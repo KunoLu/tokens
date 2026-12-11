@@ -9,6 +9,7 @@ import {
   type Locale,
 } from "@/lib/i18n/config";
 import { LOCALE_HEADER } from "@/lib/i18n/config";
+import { WRAPPED_YEAR, getWrappedRefreshState } from "@/lib/wrapped/compute";
 
 // Routes that require authentication
 const PROTECTED_ROUTES = ["/settings"];
@@ -61,11 +62,23 @@ function rememberedLocale(request: NextRequest): Locale | null {
 const SHARED_CACHE_ROUTES: ReadonlyArray<{
   pattern: RegExp;
   query: ReadonlySet<string>;
+  cacheControl?: () => string;
 }> = [
   { pattern: /^\/docs$/, query: new Set() },
   { pattern: /^\/terms$/, query: new Set() },
   { pattern: /^\/privacy$/, query: new Set() },
   { pattern: /^\/u\/[^/]+$/, query: new Set(["period"]) },
+  // 2026 Wrapped refreshes once per UTC day until Dec 31, then freezes as a
+  // daily-revalidated final edition. No cookies are read on SSR; private
+  // owners hydrate their own view on the client just like `/u/:username`.
+  {
+    pattern: /^\/u\/[^/]+\/wrapped\/2026$/,
+    query: new Set(),
+    cacheControl: () => {
+      const { secondsUntilNextRefresh } = getWrappedRefreshState(WRAPPED_YEAR);
+      return `public, max-age=0, s-maxage=${secondsUntilNextRefresh}, stale-while-revalidate=3600`;
+    },
+  },
   // The board no longer reads a cookie or a session: it ships the whole
   // ranking and the client finds the viewer's own row in it, so the document
   // is the same for everyone. Of the parameters kept here only `period`,
@@ -238,7 +251,10 @@ export function middleware(request: NextRequest) {
   }
 
   const response = pass();
-  response.headers.set("Cache-Control", SHARED_CACHE_CONTROL);
+  response.headers.set(
+    "Cache-Control",
+    route.cacheControl ? route.cacheControl() : SHARED_CACHE_CONTROL,
+  );
   return response;
 }
 
@@ -293,6 +309,9 @@ export const config = {
     "/terms",
     "/privacy",
     "/leaderboard",
+    "/wrapped",
+    "/wrapped/2026",
     "/u/:username",
+    "/u/:username/wrapped/2026",
   ],
 };

@@ -4,9 +4,10 @@ import { formatCurrency, formatNumber } from "@/lib/format";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "@/lib/i18n/config";
 import { resolveMessages } from "@/lib/i18n/messages";
 import { createTranslator, type Translator } from "@/lib/i18n/translate";
-import { OG_FONT_SOURCES } from "@/lib/og/fonts.generated";
+import { OG_CJK_FONT_FAMILIES, OG_FONT_SOURCES } from "@/lib/og/fonts.generated";
 import { decodeOgActivity, OG_ACTIVITY_WEEKS } from "@/lib/og/ogImage";
 import { SITE_HOST } from "@/lib/site";
+import { decodeWrappedMonths } from "@/lib/wrapped/compute";
 
 /**
  * Open Graph card renderer.
@@ -39,7 +40,7 @@ const MONO = "JetBrains Mono";
  * for reach the CJK face. Both faces are in `OG_FONT_SOURCES`, and both are
  * inlined — the route never fetches a font at request time.
  */
-const CJK = "Noto Sans JP";
+const CJK = OG_CJK_FONT_FAMILIES.join(", ");
 
 const SITE_CLIENTS = [
   "claude",
@@ -418,6 +419,399 @@ function ProfileCard({
   );
 }
 
+interface WrappedPalette {
+  bg: string;
+  card: string;
+  border: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  gold: string;
+  goldBg: string;
+  goldBorder: string;
+  personaText: string;
+  personaBg: string;
+  personaBorder: string;
+  barEmpty: string;
+  barRamp: readonly [string, string, string, string];
+  watermark: string;
+  bloomA: string;
+  bloomB: string;
+}
+
+const WRAPPED_DARK_PALETTE: WrappedPalette = {
+  bg: "#120B24",
+  card: "#1A1033",
+  border: "#2B1D4F",
+  ink: "#F8FAFC",
+  muted: "#B4A9CF",
+  accent: "#A78BFA",
+  gold: "#F4B740",
+  goldBg: "rgba(244, 183, 64, 0.12)",
+  goldBorder: "rgba(244, 183, 64, 0.35)",
+  personaText: "#DDD6FE",
+  personaBg: "rgba(167, 139, 250, 0.16)",
+  personaBorder: "rgba(167, 139, 250, 0.38)",
+  barEmpty: "rgba(196, 181, 253, 0.18)",
+  barRamp: ["#6D28D9", "#7C3AED", "#8B5CF6", "#A78BFA"],
+  watermark: "rgba(248, 250, 252, 0.16)",
+  bloomA: "radial-gradient(circle, rgba(124,58,237,0.38) 0%, rgba(124,58,237,0) 64%)",
+  bloomB: "radial-gradient(circle, rgba(244,183,64,0.16) 0%, rgba(244,183,64,0) 65%)",
+};
+
+const WRAPPED_PAPER_PALETTE: WrappedPalette = {
+  bg: "#FBFBFA",
+  card: "#FFFFFF",
+  border: "#E5E4DF",
+  ink: "#181B22",
+  muted: "#646974",
+  accent: BRAND,
+  gold: "#B47409",
+  goldBg: "rgba(180, 116, 9, 0.08)",
+  goldBorder: "rgba(180, 116, 9, 0.28)",
+  personaText: "#6D28D9",
+  personaBg: "rgba(124, 58, 237, 0.10)",
+  personaBorder: "rgba(124, 58, 237, 0.28)",
+  barEmpty: "#ECEEEB",
+  barRamp: ["#DFD9FD", "#BAA9FB", "#9978F5", BRAND],
+  watermark: "rgba(24, 27, 34, 0.10)",
+  bloomA: "radial-gradient(circle, rgba(124,58,237,0.14) 0%, rgba(124,58,237,0) 62%)",
+  bloomB: "radial-gradient(circle, rgba(212,155,42,0.12) 0%, rgba(212,155,42,0) 62%)",
+};
+
+function wrappedBarColor(val: number, isPeak: boolean, palette: WrappedPalette): string {
+  if (val <= 0) return palette.barEmpty;
+  if (isPeak) return palette.gold;
+  const idx = val <= 2 ? 0 : val <= 4 ? 1 : val <= 6 ? 2 : 3;
+  return palette.barRamp[idx];
+}
+
+function WrappedLogoTile({
+  client,
+  size = 40,
+  palette,
+}: {
+  client: string;
+  size?: number;
+  palette: WrappedPalette;
+}) {
+  const logo = getEmbedClientLogo(client);
+  if (!logo) return null;
+  const fill = /\bfill=/.test(logo.rootAttrs) ? "" : ` fill="${palette.ink}"`;
+  const rootAttrs = logo.mono
+    ? logo.rootAttrs.replaceAll("currentColor", palette.ink)
+    : logo.rootAttrs;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="${logo.viewBox}"${rootAttrs ? ` ${rootAttrs}` : ""}${fill}>${logo.body.replaceAll("currentColor", palette.ink)}</svg>`;
+  const uri = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+  const pad = Math.round(size * 0.22);
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: 10,
+        background: palette.card,
+        border: `1px solid ${palette.border}`,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={uri} width={size - pad * 2} height={size - pad * 2} alt="" />
+    </div>
+  );
+}
+
+function WrappedCard({
+  year,
+  name,
+  handle,
+  avatar,
+  persona,
+  stats,
+  months,
+  clients,
+  locale,
+  palette,
+  t,
+}: {
+  year: string;
+  name: string;
+  handle: string;
+  avatar: string | null;
+  persona: string | null;
+  stats: Array<{ label: string; value: string; accent?: "gold" | "violet" }>;
+  months: number[] | null;
+  clients: string[];
+  locale: Locale;
+  palette: WrappedPalette;
+  t: Translator;
+}) {
+  const isCjk = locale !== DEFAULT_LOCALE;
+  const monoFont = isCjk ? `${MONO}, ${CJK}` : MONO;
+  const nameSize = name.length > 22 ? 32 : name.length > 16 ? 38 : 44;
+  const monthLetters = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+  const bars = months ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const peak = Math.max(...bars, 1);
+  const peakIdx = bars.indexOf(peak);
+
+  return (
+    <div
+      style={{
+        width: "100%",
+        height: "100%",
+        padding: "48px 56px 44px",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        position: "relative",
+      }}
+    >
+      {/* Top bar: brand mark + 2026 badge */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <Mark size={40} />
+          <span style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.7, color: palette.ink }}>
+            Tokens
+          </span>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "8px 18px",
+            borderRadius: 999,
+            background: palette.goldBg,
+            border: `1px solid ${palette.goldBorder}`,
+          }}
+        >
+          <div
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 999,
+              background: palette.gold,
+              display: "flex",
+            }}
+          />
+          <span
+            style={{
+              fontFamily: isCjk ? `${SANS}, ${CJK}` : MONO,
+              fontSize: 16,
+              fontWeight: 600,
+              letterSpacing: isCjk ? 0.5 : 1.4,
+              color: palette.gold,
+            }}
+          >
+            {t("og.wrapped.badge")}
+          </span>
+        </div>
+      </div>
+
+      {/* Identity + persona + top clients */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 24, minWidth: 0, flex: 1 }}>
+          {avatar ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={avatar}
+              width={86}
+              height={86}
+              alt=""
+              style={{
+                borderRadius: 999,
+                border: `2px solid ${palette.border}`,
+                flexShrink: 0,
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                width: 86,
+                height: 86,
+                borderRadius: 999,
+                background: palette.personaBg,
+                border: `2px solid ${palette.personaBorder}`,
+                color: palette.personaText,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: 38,
+                fontWeight: 600,
+                flexShrink: 0,
+              }}
+            >
+              {handle.slice(0, 1).toUpperCase()}
+            </div>
+          )}
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0, flex: 1 }}>
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
+              <span
+                style={{
+                  fontSize: nameSize,
+                  fontWeight: 600,
+                  letterSpacing: nameSize <= 32 ? -0.8 : -1.4,
+                  lineHeight: 1.08,
+                  color: palette.ink,
+                }}
+              >
+                {name}
+              </span>
+              {persona && (
+                <span
+                  style={{
+                    fontSize: 18,
+                    fontWeight: 500,
+                    color: palette.personaText,
+                    background: palette.personaBg,
+                    border: `1px solid ${palette.personaBorder}`,
+                    padding: "6px 14px",
+                    borderRadius: 999,
+                    flexShrink: 0,
+                  }}
+                >
+                  {persona}
+                </span>
+              )}
+            </div>
+            <span style={{ fontFamily: MONO, fontSize: 21, color: palette.muted }}>
+              @{handle}
+            </span>
+          </div>
+        </div>
+
+        {clients.length > 0 && (
+          <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+            {clients.map((client) => (
+              <WrappedLogoTile key={client} client={client} size={44} palette={palette} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 4 Hero Stat Tiles */}
+      <div style={{ display: "flex", gap: 16 }}>
+        {stats.map((stat) => (
+          <div
+            key={stat.label}
+            style={{
+              flex: 1,
+              background: palette.card,
+              border: `1px solid ${palette.border}`,
+              borderRadius: 16,
+              padding: "20px 24px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 15,
+                fontWeight: 600,
+                letterSpacing: 1.2,
+                color: palette.muted,
+              }}
+            >
+              {stat.label}
+            </span>
+            <span
+              style={{
+                fontFamily: monoFont,
+                fontSize: 38,
+                fontWeight: 600,
+                letterSpacing: isCjk ? -0.4 : -1.2,
+                color:
+                  stat.accent === "gold"
+                    ? palette.gold
+                    : stat.accent === "violet"
+                      ? palette.accent
+                      : palette.ink,
+              }}
+            >
+              {stat.value}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Bottom 12-month telemetry strip + canonical URL */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-end",
+          justifyContent: "space-between",
+          gap: 32,
+          paddingTop: 4,
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <span style={{ fontSize: 17, fontWeight: 500, color: palette.muted }}>
+            {t("og.wrapped.monthly")}
+          </span>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 10, height: 66 }}>
+            {bars.map((val, idx) => {
+              const h = val <= 0 ? 5 : Math.max(10, Math.round((val / 9) * 52));
+              const isPeak = val > 0 && idx === peakIdx;
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 24,
+                      height: h,
+                      borderRadius: 4,
+                      background: wrappedBarColor(val, isPeak, palette),
+                      display: "flex",
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontFamily: MONO,
+                      fontSize: 12,
+                      color: isPeak ? palette.gold : palette.muted,
+                    }}
+                  >
+                    {monthLetters[idx]}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+          <span
+            style={{
+              fontFamily: MONO,
+              fontSize: 42,
+              fontWeight: 600,
+              letterSpacing: -1.5,
+              color: palette.watermark,
+              lineHeight: 0.9,
+            }}
+          >
+            {year}
+          </span>
+          <span style={{ fontFamily: MONO, fontSize: 18, color: palette.muted }}>
+            {SITE_HOST}/u/{handle}/wrapped/{year}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
 
@@ -435,9 +829,126 @@ export async function GET(request: Request) {
   const locale: Locale = isLocale(requestedLocale) ? requestedLocale : DEFAULT_LOCALE;
   const t = createTranslator(locale, resolveMessages(locale));
 
+  const mode = searchParams.get("mode");
   const title = searchParams.get("title")?.slice(0, 60) || null;
   const subtitle = searchParams.get("subtitle")?.slice(0, 120) || null;
   const handle = (searchParams.get("handle") || "").slice(0, 40);
+
+  if (mode === "wrapped" && handle) {
+    const rawYear = searchParams.get("year");
+    const year = rawYear && /^\d{4}$/.test(rawYear) ? rawYear : "2026";
+    const tokens = searchParams.get("tokens");
+    const cost = searchParams.get("cost");
+    const days = searchParams.get("days");
+    const topPct = searchParams.get("topPct");
+    const streak = searchParams.get("streak");
+    const persona = searchParams.get("persona")?.slice(0, 40) || null;
+    const activeDays = days && /^\d+$/.test(days) ? Number(days) : 0;
+
+    const stats: Array<{ label: string; value: string; accent?: "gold" | "violet" }> = [
+      {
+        label: t("og.labels.tokens"),
+        value: tokens ? formatNumber(Number(tokens), true, locale) : "0",
+        accent: "violet",
+      },
+      {
+        label: t("og.labels.spent"),
+        value: cost ? formatCurrency(Number(cost), true, locale) : "$0",
+      },
+      {
+        label: t("og.labels.activeDays"),
+        value: formatNumber(activeDays, false, locale),
+      },
+    ];
+
+    if (topPct && /^\d+$/.test(topPct)) {
+      stats.push({
+        label: t("og.labels.topPercent"),
+        value: t("og.wrapped.topPercent", { percent: Number(topPct) }),
+        accent: "gold",
+      });
+    } else if (streak && /^\d+$/.test(streak) && Number(streak) > 0) {
+      stats.push({
+        label: t("og.labels.streak"),
+        value: t("og.wrapped.streakDays", { days: Number(streak) }),
+        accent: "gold",
+      });
+    }
+
+    const clients = (searchParams.get("clients") || "")
+      .split(",")
+      .filter((client) => getEmbedClientLogo(client))
+      .slice(0, 4);
+
+    const palette =
+      searchParams.get("theme") === "paper"
+        ? WRAPPED_PAPER_PALETTE
+        : WRAPPED_DARK_PALETTE;
+
+    return new ImageResponse(
+      (
+        <div
+          style={{
+            width: "100%",
+            height: "100%",
+            display: "flex",
+            position: "relative",
+            background: palette.bg,
+            color: palette.ink,
+            fontFamily: locale === DEFAULT_LOCALE ? SANS : `${SANS}, ${CJK}`,
+          }}
+        >
+          <div
+            style={{
+              position: "absolute",
+              top: -320,
+              right: -180,
+              width: 820,
+              height: 820,
+              borderRadius: 999,
+              display: "flex",
+              background: palette.bloomA,
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              bottom: -340,
+              left: -140,
+              width: 680,
+              height: 680,
+              borderRadius: 999,
+              display: "flex",
+              background: palette.bloomB,
+            }}
+          />
+          <WrappedCard
+            year={year}
+            name={title ?? handle}
+            handle={handle}
+            avatar={safeAvatarUrl(searchParams.get("avatar"))}
+            persona={persona}
+            stats={stats}
+            months={decodeWrappedMonths(searchParams.get("months"))}
+            clients={clients}
+            locale={locale}
+            palette={palette}
+            t={t}
+          />
+        </div>
+      ),
+      {
+        width: 1200,
+        height: 630,
+        fonts: loadFonts(),
+        headers: {
+          "Cache-Control":
+            "public, max-age=3600, s-maxage=31536000, stale-while-revalidate=604800, immutable",
+          Vary: "Accept-Encoding",
+        },
+      },
+    );
+  }
 
   let card: React.ReactElement;
   if (handle) {

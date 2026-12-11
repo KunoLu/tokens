@@ -20,6 +20,7 @@ import {
 import { CONTAINER } from "@/components/layout/Container";
 import { useLocale, useT } from "@/components/layout/LocaleProvider";
 import { SourceLogo } from "@/components/SourceLogo";
+import { ProfileWrappedBanner } from "@/components/wrapped/WrappedBanner";
 import { avatarUrlFor } from "@/lib/avatar";
 import { ProfileSocialLinks } from "./ProfileSocialLinks";
 import { cn } from "@/lib/utils";
@@ -326,6 +327,12 @@ export function ProfileView({
       {membership}
 
       <Separator className="my-7" />
+
+      <ProfileWrappedBanner
+        username={user.username}
+        displayName={user.displayName}
+        className="mb-7"
+      />
 
       {/* ---- Headline figures ------------------------------------------ */}
       <section

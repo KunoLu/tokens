@@ -5,6 +5,7 @@ import { getBearerToken } from "@/lib/auth/bearerToken";
 import { READ_TOKEN_PREFIX, verifyReadTokenForUser } from "@/lib/auth/readTokens";
 import { hashToken } from "@/lib/auth/utils";
 import { revalidateLeaderboard } from "@/lib/leaderboard/cache";
+import { revalidateWrappedCache } from "@/lib/wrapped/cache";
 import {
   USERNAME_LOOKUP_LIMIT,
   getSingleUsernameMatch,
@@ -115,6 +116,7 @@ export function revalidateUserVisibility(username: string): void {
     revalidateTag(`embed-user:${usernameCacheKey}:cost`, { expire: 0 });
     revalidateTag(`embed-contrib:${usernameCacheKey}`, { expire: 0 });
     revalidateTag(`embed-today:${usernameCacheKey}`, { expire: 0 });
+    revalidateWrappedCache(username);
     revalidatePath("/teamboard");
     revalidateUsernamePaths(username);
   } catch {
