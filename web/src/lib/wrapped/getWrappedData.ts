@@ -147,7 +147,11 @@ export async function getWrappedResponse(
 
     if (username !== user.username) {
       const redirectUrl = canonicalUrl(request, `/api/users/${user.username}/wrapped/${year}`);
-      return NextResponse.redirect(redirectUrl, 308);
+      const redirectResponse = NextResponse.redirect(redirectUrl, 308);
+      if (user.isPrivate) {
+        redirectResponse.headers.set("Cache-Control", PRIVATE_CACHE_CONTROL);
+      }
+      return redirectResponse;
     }
 
     if (user.bannedAt) {

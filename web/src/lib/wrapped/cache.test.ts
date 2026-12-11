@@ -58,11 +58,6 @@ mock.module("@/lib/db", () => ({
   },
 }));
 
-mock.module("@/lib/auth/session", () => ({
-  clearSession: async () => {},
-  getSession: async () => ({ id: "u1", username: "Alice" }),
-}));
-
 mock.module("@/lib/auth/requestSession", () => ({
   getSessionFromRequest: async () => ({ id: "u1", username: "Alice" }),
 }));
@@ -88,12 +83,12 @@ mock.module("@/lib/auth/readTokens", () => ({
   verifyReadTokenForUser: async () => false,
 }));
 
-const { revalidateUserVisibility } = await import("@/lib/privacy");
+const { PRIVATE_CACHE_CONTROL, revalidateUserVisibility } = await import("@/lib/privacy");
 const { PATCH: patchPrivacy } = await import("@/app/api/settings/privacy/route");
 const { POST: postMePrivate } = await import("@/app/api/me/private/route");
 const { DELETE: deleteAccount } = await import("@/app/api/settings/account/route");
 const { DELETE: deleteSubmittedData } = await import("@/app/api/settings/submitted-data/route");
-const { loadPublicWrappedForPage } = await import("./getWrappedData");
+const { getWrappedResponse, loadPublicWrappedForPage } = await import("./getWrappedData");
 
 function resetCalls() {
   tagCalls.length = 0;
@@ -202,5 +197,68 @@ describe("wrapped privacy and deletion cache hard invalidation", () => {
     expect(allRegisteredTags).toContain("wrapped:alice");
     expect(allRegisteredTags).toContain("wrapped-rankings");
     expect(allRegisteredTags).toContain("wrapped-rankings:2026");
+  });
+
+  test("private user 308 canonical redirect sets PRIVATE_CACHE_CONTROL", async () => {
+    resetCalls();
+    selectQueue = [
+      [
+        {
+          id: "u1",
+          username: "Alice",
+          displayName: "Alice",
+          avatarUrl: null,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+          bannedAt: null,
+          banReason: null,
+          isPrivate: true,
+        },
+      ],
+      [{ userId: "u1" }], // getSessionUserIdFromRequest owner lookup
+    ];
+
+    const res = await getWrappedResponse(
+      new Request("https://tokens.test/api/users/alice/wrapped/2026?token=tkr_secret", {
+        headers: { cookie: "tt_session=valid_session" },
+      }),
+      "alice",
+      2026,
+    );
+
+    expect(res.status).toBe(308);
+    expect(res.headers.get("Cache-Control")).toBe(PRIVATE_CACHE_CONTROL);
+    expect(res.headers.get("location")).toBe(
+      "https://tokens.test/api/users/Alice/wrapped/2026?token=tkr_secret",
+    );
+  });
+
+  test("public user 308 canonical redirect does not set PRIVATE_CACHE_CONTROL", async () => {
+    resetCalls();
+    selectQueue = [
+      [
+        {
+          id: "u1",
+          username: "Alice",
+          displayName: "Alice",
+          avatarUrl: null,
+          createdAt: new Date("2026-01-01T00:00:00Z"),
+          bannedAt: null,
+          banReason: null,
+          isPrivate: false,
+        },
+      ],
+    ];
+
+    const res = await getWrappedResponse(
+      new Request("https://tokens.test/api/users/alice/wrapped/2026"),
+      "alice",
+      2026,
+    );
+
+    expect(res.status).toBe(308);
+    expect(res.headers.get("Cache-Control")).not.toBe(PRIVATE_CACHE_CONTROL);
+    expect(res.headers.get("location")).toBe(
+      "https://tokens.test/api/users/Alice/wrapped/2026",
+    );
   });
 });

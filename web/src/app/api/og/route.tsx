@@ -4,7 +4,7 @@ import { formatCurrency, formatNumber } from "@/lib/format";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "@/lib/i18n/config";
 import { resolveMessages } from "@/lib/i18n/messages";
 import { createTranslator, type Translator } from "@/lib/i18n/translate";
-import { OG_FONT_SOURCES } from "@/lib/og/fonts.generated";
+import { OG_CJK_FONT_FAMILIES, OG_FONT_SOURCES } from "@/lib/og/fonts.generated";
 import { decodeOgActivity, OG_ACTIVITY_WEEKS } from "@/lib/og/ogImage";
 import { SITE_HOST } from "@/lib/site";
 import { decodeWrappedMonths } from "@/lib/wrapped/compute";
@@ -40,7 +40,7 @@ const MONO = "JetBrains Mono";
  * for reach the CJK face. Both faces are in `OG_FONT_SOURCES`, and both are
  * inlined — the route never fetches a font at request time.
  */
-const CJK = "Noto Sans JP";
+const CJK = OG_CJK_FONT_FAMILIES.join(", ");
 
 const SITE_CLIENTS = [
   "claude",
@@ -550,6 +550,7 @@ function WrappedCard({
 }) {
   const isCjk = locale !== DEFAULT_LOCALE;
   const monoFont = isCjk ? `${MONO}, ${CJK}` : MONO;
+  const nameSize = name.length > 22 ? 32 : name.length > 16 ? 38 : 44;
   const monthLetters = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
   const bars = months ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const peak = Math.max(...bars, 1);
@@ -623,6 +624,7 @@ function WrappedCard({
               style={{
                 borderRadius: 999,
                 border: `2px solid ${palette.border}`,
+                flexShrink: 0,
               }}
             />
           ) : (
@@ -639,19 +641,20 @@ function WrappedCard({
                 justifyContent: "center",
                 fontSize: 38,
                 fontWeight: 600,
+                flexShrink: 0,
               }}
             >
               {handle.slice(0, 1).toUpperCase()}
             </div>
           )}
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0, flex: 1 }}>
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, minWidth: 0 }}>
               <span
                 style={{
-                  fontSize: 44,
+                  fontSize: nameSize,
                   fontWeight: 600,
-                  letterSpacing: -1.4,
-                  lineHeight: 1.05,
+                  letterSpacing: nameSize <= 32 ? -0.8 : -1.4,
+                  lineHeight: 1.08,
                   color: palette.ink,
                 }}
               >
@@ -667,6 +670,7 @@ function WrappedCard({
                     border: `1px solid ${palette.personaBorder}`,
                     padding: "6px 14px",
                     borderRadius: 999,
+                    flexShrink: 0,
                   }}
                 >
                   {persona}
@@ -680,7 +684,7 @@ function WrappedCard({
         </div>
 
         {clients.length > 0 && (
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
             {clients.map((client) => (
               <WrappedLogoTile key={client} client={client} size={44} palette={palette} />
             ))}

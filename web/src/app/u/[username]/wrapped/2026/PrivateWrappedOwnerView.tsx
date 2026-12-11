@@ -50,7 +50,10 @@ export default function PrivateWrappedOwnerView({
     async function load(target: string) {
       try {
         const sessionRes = await fetch("/api/auth/session");
-        if (!sessionRes.ok) return;
+        if (!sessionRes.ok) {
+          if (!cancelled) setState({ kind: "not-owner" });
+          return;
+        }
         const session = (await sessionRes.json()) as {
           user?: { username?: string } | null;
         };
@@ -59,6 +62,7 @@ export default function PrivateWrappedOwnerView({
           !sessionUsername ||
           sessionUsername.toLowerCase() !== target.toLowerCase()
         ) {
+          if (!cancelled) setState({ kind: "not-owner" });
           return;
         }
 
@@ -66,13 +70,20 @@ export default function PrivateWrappedOwnerView({
           `/api/users/${encodeURIComponent(sessionUsername)}/wrapped/${WRAPPED_YEAR}`,
           { cache: "no-store" },
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!cancelled) setState({ kind: "not-owner" });
+          return;
+        }
         const data = (await res.json()) as WrappedReport & { banned?: boolean };
-        if (data.banned) return;
+        if (data.banned) {
+          if (!cancelled) setState({ kind: "not-owner" });
+          return;
+        }
 
         if (!cancelled) setState({ kind: "owner", report: data });
       } catch {
         // Keep fallback on error.
+        if (!cancelled) setState({ kind: "not-owner" });
       }
     }
 
@@ -82,7 +93,11 @@ export default function PrivateWrappedOwnerView({
     };
   }, [username]);
 
-  if (state.kind !== "owner") {
+  if (
+    state.kind !== "owner" ||
+    !username ||
+    state.report.user.username.toLowerCase() !== username.toLowerCase()
+  ) {
     return <>{fallback}</>;
   }
 

@@ -100,7 +100,16 @@ export function WrappedStoryModal({
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
-      } else if (event.key === "ArrowRight" || event.key === " ") {
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        nextSlide();
+      } else if (event.key === " ") {
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.closest("button, a, input, textarea, select")
+        ) {
+          return;
+        }
         event.preventDefault();
         nextSlide();
       } else if (event.key === "ArrowLeft") {

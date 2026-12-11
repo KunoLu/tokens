@@ -1,5 +1,6 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import Link from "next/link";
 import { ArrowUpRightIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -12,6 +13,24 @@ import { cn } from "@/lib/utils";
 /** Fixed decorative 12-month bar silhouette (Jan–Dec) representing a year of coding rhythm. */
 const BANNER_BARS = [24, 34, 46, 40, 58, 52, 68, 62, 78, 72, 90, 82] as const;
 const MONTH_TICKS = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"] as const;
+
+const subscribeNoop = () => () => {};
+const getServerWrappedIsLive = () => true;
+const getClientWrappedIsLive = () => getWrappedRefreshState(WRAPPED_YEAR).isLive;
+
+/**
+ * Resolve `isLive` without calling `new Date()` during SSR/hydration render.
+ * SSR and initial client hydration both observe a deterministic value, then
+ * client state syncs to the live UTC calendar state immediately after hydration.
+ */
+function useWrappedIsLive(isLiveProp?: boolean): boolean {
+  const detectedIsLive = useSyncExternalStore(
+    subscribeNoop,
+    getClientWrappedIsLive,
+    getServerWrappedIsLive,
+  );
+  return isLiveProp ?? detectedIsLive;
+}
 
 function TokensMiniMark() {
   return (
@@ -118,7 +137,7 @@ export function LeaderboardWrappedBanner({
 }: LeaderboardWrappedBannerProps) {
   const t = useT();
   const locale = useLocale();
-  const isLive = isLiveProp ?? getWrappedRefreshState(WRAPPED_YEAR).isLive;
+  const isLive = useWrappedIsLive(isLiveProp);
   const href = me
     ? localizeHref(`/u/${me.username}/wrapped/${WRAPPED_YEAR}`, locale)
     : localizeHref(`/wrapped/${WRAPPED_YEAR}`, locale);
@@ -155,7 +174,6 @@ export function LeaderboardWrappedBanner({
               <span>{t("wrapped.banner.edition")}</span>
             </span>
             <span
-              suppressHydrationWarning
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] leading-tight",
                 isLive
@@ -231,7 +249,7 @@ export function ProfileWrappedBanner({
 }: ProfileWrappedBannerProps) {
   const t = useT();
   const locale = useLocale();
-  const isLive = isLiveProp ?? getWrappedRefreshState(WRAPPED_YEAR).isLive;
+  const isLive = useWrappedIsLive(isLiveProp);
   const name = displayName?.trim() || `@${username}`;
 
   return (
@@ -263,7 +281,6 @@ export function ProfileWrappedBanner({
             </span>
             {isLive && (
               <span
-                suppressHydrationWarning
                 className="hidden items-center gap-1 rounded-full border border-[#F4B740]/30 bg-[#F4B740]/10 px-2 py-0.5 font-mono text-[10px] text-[#F7CA65] sm:inline-flex"
               >
                 <span aria-hidden="true" className="size-1 rounded-full bg-[#F4B740]" />
