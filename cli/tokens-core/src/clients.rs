@@ -51,7 +51,7 @@ fn join_home(home_dir: &str, relative: &str) -> String {
 /// `HOME` from Git Bash, a drive-relative `C:temp`) is never treated as a
 /// redirect, matching `paths::home_dir`, which rejects those same shapes
 /// because `Path` resolves them against ambient state.
-fn app_data_follows_home(home_dir: &str) -> bool {
+pub(crate) fn app_data_follows_home(home_dir: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
         let home = std::path::Path::new(home_dir);
@@ -1118,9 +1118,11 @@ define_clients!(
     // TRAE CLI 2.0 (`traex`, reports itself as `traecli 0.2xx`) is a
     // closed-source fork of codex-rs and writes Codex rollouts under
     // `${TRAE_HOME:-~/.trae}/cli/sessions/YYYY/MM/DD/`. The scanner adds
-    // `cli/archived_sessions` and a `TRAECLI_HOME` override; see
-    // `sessions::trae_cli`. Separate from `trae`, which reads the account-level
-    // usage API dump that `tokens trae sync` writes.
+    // `cli/archived_sessions`, a `TRAECLI_HOME` override, and legacy TRAE CLI
+    // (v1 / CoCo) `traces.jsonl` logs under the user cache dir
+    // (`coco/sessions/<uuid>/traces.jsonl`); see `sessions::trae_cli`.
+    // Separate from `trae`, which reads the account-level usage API dump that
+    // `tokens trae sync` writes.
     TraeCli = 56 => {
         id: "trae-cli",
         display: "TRAE CLI",
@@ -1134,6 +1136,21 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    // Devin Cloud sessions leave no token record on the user's machine.
+    // `tokens devin-cloud sync` caches exact token rows from the Analytics
+    // API for teams whose billing strategy exposes them.
+    DevinCloud = 57 => {
+        id: "devin-cloud",
+        display: "Devin Cloud",
+        logo: None,
+        root: PathRoot::Config,
+        relative: "devin-cloud-cache",
+        pattern: "usage*.json",
+        headless: false,
+        parse_local: true,
+        // Analytics can include the whole team; public submission is opt-in.
+        submit_default: false
     }
 );
 
@@ -1284,9 +1301,22 @@ mod tests {
 
     #[test]
     fn test_client_id_count() {
-        // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk and
-        // TRAE CLI.
-        assert_eq!(ClientId::COUNT, 57);
+        // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
+        // TRAE CLI, and Devin Cloud.
+        assert_eq!(ClientId::COUNT, 58);
+    }
+
+    #[test]
+    fn test_devin_cloud_client_registered_as_opt_in_source() {
+        let client =
+            ClientId::from_str("devin-cloud").expect("devin-cloud client should be registered");
+        assert_eq!(client.display_name(), "Devin Cloud");
+        assert_eq!(client.data().root, PathRoot::Config);
+        assert_eq!(client.data().relative_path, "devin-cloud-cache");
+        assert_eq!(client.data().pattern, "usage*.json");
+        assert!(client.data().parse_local);
+        assert!(!client.data().submit_default);
+        assert!(!client.data().headless);
     }
 
     #[test]
