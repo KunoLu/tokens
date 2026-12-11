@@ -2,10 +2,37 @@
 
 [中文](./CHANGELOG.zh.md)
 
-This file records tags published by this repository. The version line is `1.0.x`.
+This file records tags published by this repository. The version line is `1.x`.
 Tags such as `v27.x` belong to upstream `missuo/tokens` and are not releases of this fork.
 
 ## [Unreleased]
+
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- Purple-themed (`#7C3AED`) 2026 Year in Review (Tokens Wrapped) across `/wrapped`, `/wrapped/2026`, `/u/[username]/wrapped/2026`, and `/api/users/[username]/wrapped/[year]` (#40; upstream v27.4.2–v27.4.3). Includes the 7-chapter story modal, 53-week calendar heatmap, milestone timeline, weekly rhythm and top peak days, anonymized device/MCP breakdowns, dual-theme (`Midnight Violet` dark / `Editorial Paper` light) `/api/og?mode=wrapped` share cards with the `SITE_HOST` watermark, email `/login` auth routing, and full `en` / `zh-CN` / `ja` i18n. Privacy toggles, submitted-data clears, and account deletion synchronously hard-invalidate `wrapped:<username>`, `wrapped-rankings`, and `wrapped-rankings:2026` with `{ expire: 0 }`.
+- Legacy TRAE CLI (v1 / CoCo) `traces.jsonl` streaming leaf-span parsing while preserving local `token_count` priority and `.jsonl.zst` corrupt-frame rejection (#39; upstream v27.4.2).
+- Devin Cloud CLI support (`tokens devin-cloud login|logout|status|sync`) with local `session_id` deduplication against `devin-cli` / `devin-desktop`, explicit opt-in (`submit_default: false`), and `0600` credentials under `devin-cloud-cache/credentials.json` (#39; upstream v27.4.2).
+- Web client catalog and validation expanded from 57 to 60 clients by registering `artex`, `factory-cloud`, and `devin-cloud` so submissions from upstream `v27.4.4` binaries are accepted without rejection (#38; upstream v27.4.2). This fork's CLI scans 58 clients locally (skipping ARTEX `psql` and deferring Factory Cloud CLI).
+- Self-hosted bilingual CLI upgrade guides across `/docs` (`en` / `zh-CN` / `ja`), `docs/deploy/tokens-cli-usage*.md`, and `README*.md`: macOS `brew upgrade owo-network/brew/tokens` (without starting a resident background service), Linux `curl -fsSL https://<site>/install.sh | TOKENS_NO_SERVICE=1 sh` (preserving existing systemd drop-in config plus optional `systemctl --user restart tokens`), Windows `npm i -g tokens-cli@latest` (preserving the PowerShell `$PROFILE` function), and post-upgrade history refresh guidance.
+
+### Fixed
+
+- Antigravity protobuf usage decoding no longer counts field `#1` (model enum) as input tokens, extracts cache writes (`#4`), falls back to `#3 - #9` when `#10` is missing, and extends the local `is_rejected_generation` guard to fields `[2, 3, 4, 5, 9, 10]`; CLI and Web accept parser revision `2` for `antigravity` and `antigravity-cli` (#38; upstream v27.4.2).
+- WorkBuddy deduplicates copied provider calls across session files via provider message ID, event ID, and timestamp; submit parser revision stays `1` to protect accounts whose older local logs have already been purged (#38; upstream v27.4.2).
+- OpenCode `claude-agent` sessions now yield to complete local Claude Code transcripts (`native.sessionID` plus ±10-minute exact token fallback) instead of double-counting under both clients; CLI and Web accept parser revision `2` for `opencode` (#38; upstream v27.4.2).
+- Codex preserves startup `thread_settings_applied` `selected_speed` on the first turn while protecting `compacted` replays; Web `codex` parser revision remains `4` (#38; upstream v27.4.4).
+- Windows npm launcher applies `toNamespacedPath` for built-in binary paths `>= 260` characters on `win32`, and `tokens import` now reads UTF-8, UTF-8 BOM, and UTF-16 LE/BE BOM PowerShell exports (#39; upstream v27.4.3).
+- Cursor expired-session prompts now instruct users to run `'tokens cursor login'` across `en`, `ja`, and `zh-CN` CLI locales (#39; upstream v27.4.4).
+- API username-case `308` canonical redirects now build targets from `NEXT_PUBLIC_URL` (falling back safely to `request.url`) across `/api/users/[username]`, `/api/embed/[username]/svg`, and `/api/users/[username]/wrapped/[year]` (#39, #40; upstream v27.4.3).
+
+### Changed
+
+- **No database schema migration is required.** `CACHE_FORMAT_VERSION` remains **9**; only clients whose `parser_version` changed automatically rebuild their local parsed-message cache (`Codex` `21 -> 22`, `TraeCli` `24 -> 26`, `Antigravity` / `AntigravityCli` `1 -> 2`, `WorkBuddy` `1 -> 2`, and new `DevinCloud` `1`).
+- **Expected historical count adjustments:** deduplicating Antigravity, OpenCode `claude-agent`, and WorkBuddy usage can legitimately lower previously inflated totals. After upgrading, run `tokens submit` to automatically supersede corrected Antigravity, OpenCode, and Codex history; users affected by WorkBuddy duplicate-session inflation or OpenCode full-day zeroing should run `tokens submit --replace`.
+- Pruned six dead legacy Rust modules and unused Cargo dependencies while retaining local test coverage and `assert_cmd`, and replaced `mlugg/setup-zig@v2` in `.github/workflows/publish-cli.yml` with cached official Zig `0.13.0` tarball downloads verified by SHA-256 (#37; upstream v27.4.2–v27.4.3).
+- Aligned with upstream `missuo/tokens v27.4.4`. This fork's Cargo workspace and `packages/cli*` manifests use `1.1.0`, and the five `PINNED_SCRIPTS_REF` locations (`web/src/lib/scriptsRef.ts`, `README.md`, `README_zh.md`, `docs/deploy/tokens-cli-usage.md`, `docs/deploy/tokens-cli-usage.en.md`) advance from `v1.0.7` to `v1.1.0` (raw script links resolve once the `v1.1.0` tag is pushed). `/install.sh` still installs the latest upstream `missuo/tokens` release binary (`v27.4.4` at preparation), not the fork's CLI build.
 
 ## [1.0.7] - 2026-11-28
 
