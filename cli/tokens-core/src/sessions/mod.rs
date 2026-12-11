@@ -20,6 +20,7 @@ pub mod copilot_vscode;
 pub mod crush;
 pub mod cursor;
 pub mod devin;
+pub mod devin_cloud;
 pub mod droid;
 pub mod dsh;
 pub mod freebuff;

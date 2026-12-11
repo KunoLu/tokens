@@ -1372,6 +1372,8 @@ fn parser_version(client: ClientId) -> u32 {
         // Desktop v1 parsed a non-ACP shape and did not track its CLI title
         // lookup; its timestamp handling is unaffected by the #890 follow-up.
         ClientId::DevinDesktop => 2,
+        // v1: exact daily token rows cached from the Devin Cloud Analytics API.
+        ClientId::DevinCloud => 1,
         // WARNING — bumping this discards data that is not recoverable by
         // re-parsing. Claude Code rewrites a transcript in place on
         // resume/compact, and since #994 a Claude entry deliberately carries
@@ -3977,6 +3979,8 @@ mod tests {
             parser_version(ClientId::TraeCli),
             22 + crate::sessions::trae_cli::TRAE_CLI_PARSER_OFFSET
         );
+        // Codex=22 + TRAE_CLI_PARSER_OFFSET=4 (v1.0.7 offset 3 + CoCo traces bump).
+        assert_eq!(parser_version(ClientId::TraeCli), 26);
     }
 
     #[test]
