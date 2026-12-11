@@ -4,15 +4,15 @@ id: 20261211-v110-pr2-core-counting-web-catalog
 workflow_mode: default
 mode_source: default
 mode_note: 按用户确认的 v1.1.0 PRD 执行 PR 2，单 PR；严禁 B 方案 done 收尾、严禁合并/推送 main、严禁修改 ai/tasks/index.md、严禁改动版本号 1.0.7。
-status: "checking"
+status: "done"
 branch: sync/v1.1.0-pr2-core-counting-web-catalog
 sync_scope:
   - "ai/tasks"
   - "cli"
   - "web"
 created_at: "2026-12-11T23:09:49+08:00"
-updated_at: "2026-12-11T23:21:12+08:00"
-completed_at: null
+updated_at: "2026-12-11T23:56:29+08:00"
+completed_at: "2026-12-11T23:56:29+08:00"
 ---
 # PR 2：核心计数/速度纠偏 + Web 全量客户端目录兼容（v1.1.0）
 
@@ -85,3 +85,4 @@ completed_at: null
 | 2026-12-11T23:09:49+08:00 | planned | in-progress | agy：开始 PR 2（#158 + #159 + #164 + #171 + Web 全量客户端目录兼容 57->60） | 基线 main@2be24a8a090568bf10ff2634ba23f0dd8c8504a0；已切出分支 sync/v1.1.0-pr2-core-counting-web-catalog；按已确认 v1.1.0 PRD 实施 |
 | 2026-12-11T23:21:12+08:00 | in-progress | in-progress | agy：完成 PR 2 全部 5 项上游合入、红线 1A/1B 适配与 CLI/Web 全量本地验证 | clippy 0 警告；cargo test 2,616 passed / 0 failed / 5 ignored（inference_speed 5/5、parser_version 23/23、antigravity 75/75、tencent_buddy 8/8、opencode_claude_agent 1/1）；release 输出 tokens 1.0.7；rustdoc 0 断链；web lint/typecheck/bun test (189 pass)/test:node (2 pass)/offline build (43/43) 全绿 |
 | 2026-12-11T23:21:12+08:00 | in-progress | checking | agy：全量本地验证与 Mode C 文件证据齐备，推进至 checking 并提交推送创建 PR | scope=[ai/tasks, cli, web]；16 文件相对 main 变更已核验（15 文件真实 SHA-256 + task.md 自排除）；红线 1A（is_rejected_generation [2,3,4,5,9,10]）与红线 1B（ClientId::Codex=22）已锁死；零越界，待独立会话审查与 CI 检查 |
+| 2026-12-11T23:56:29+08:00 | checking | done | agy：PR #38（PR 2）执行 B 方案单文件收尾（获用户授权选 C，以本机 macOS arm64 全量实测替代云端 CI / macOS 排队取消） | 父提交 62a7d35aa81637aee90efa791fd8d72076081cb4 已通过 /ponytail-review 第 1 轮（Verdict: Ship.，0 必改 / 0 应改 / 0 建议）；CI run 48813079810（https://github.com/KunoLu/tokens/actions/runs/48813079810）Web/Linux/Windows 与 Vercel 预览全部绿灯，macOS（macos-latest）排队 15m01s 未获托管机分配被平台取消（runner_id: 0、steps: []，零代码失败）；获用户于 2026-12-11 明确授权（选 C，适用于 v1.1.0 PR 2–PR 5）以本机 macOS arm64 全量实测（CLI clippy -D warnings 0 警告、cargo test 2,616 passed / 0 failed / 5 ignored、cargo build --release 输出 tokens 1.0.7、cargo doc -D rustdoc::broken-intra-doc-links 0 错误；Web lint / typecheck / bun test 189 pass / test:node 2 pass / env -u DATABASE_URL bun run build 43/43 静态页全绿）替代托管 CI / macOS 排队取消 |
