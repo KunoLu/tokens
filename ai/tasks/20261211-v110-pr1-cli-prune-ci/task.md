@@ -4,15 +4,15 @@ id: 20261211-v110-pr1-cli-prune-ci
 workflow_mode: default
 mode_source: default
 mode_note: 按用户确认的 v1.1.0 PRD 执行 PR 1，单 PR；不合并、不部署。
-status: "checking"
+status: "done"
 branch: sync/v1.1.0-pr1-cli-prune-ci
 sync_scope:
   - ".github/workflows"
   - "ai/tasks"
   - "cli"
 created_at: "2026-12-11T17:54:48+08:00"
-updated_at: "2026-12-11T18:26:42+08:00"
-completed_at: null
+updated_at: "2026-12-11T22:56:36+08:00"
+completed_at: "2026-12-11T22:56:36+08:00"
 ---
 # PR 1：CLI 底座裁剪与 CI 维护（v1.1.0）
 
@@ -88,3 +88,4 @@ completed_at: null
 | 2026-12-11T18:20:51+08:00 | checking | in-progress | agy：开始 PR #37 第 1 轮 /ponytail-review 退回修复（补齐 5 组端到端测试、修复文档注释、补齐 Mode C 范围与 SHA-256 证据） | 审查基线 c5ce159768d2088d1e9481d7df85ae9add2e6315；2 项 Should fix + 1 项 Nice to have |
 | 2026-12-11T18:26:42+08:00 | in-progress | in-progress | agy：完成 PR #37 第 1 轮 /ponytail-review 全部 3 项发现修复与全量本地验证 | clippy 0 警告；cargo test 2,607 passed / 0 failed / 5 ignored（含新迁回 5 组共 10 个 lib.rs 端到端测试、amp_sync 18/18、qoder 31/31、trae_cli 18/18）；release 输出 tokens 1.0.7；cargo doc -D broken-intra-doc-links 0 错误；22 现存变更文件真实 SHA-256 与 6 删除文件已落盘（task.md 自身不自引用） |
 | 2026-12-11T18:26:42+08:00 | in-progress | checking | agy：全量本地验证与 Mode C 文件证据齐备，重新推进至 checking 并准备提交推送 | scope=[.github/workflows, ai/tasks, cli]；29 文件相对 main 变更已核验（22 文件 SHA-256 + task.md 自排除 + 6 删除文件）；clippy/test/release/rustdoc 全绿 |
+| 2026-12-11T22:56:36+08:00 | checking | done | agy：PR #37 执行 B 方案单文件收尾（获用户授权选 B，以本机 macOS arm64 全量实测替代云端 CI / macOS 排队取消） | 父提交 e438a7dcce1c3d6cbf0815a51631d30dba67873b 已通过 /ponytail-review 第 2 轮（Verdict: Ship.，0 必改 / 0 应改）；CI run 48764042537（https://github.com/KunoLu/tokens/actions/runs/48764042537，attempt 1 & attempt 2）Web/Linux/Windows 与 Vercel 预览全绿，macOS（macos-latest）连续两次排队 15m01s 未获托管机分配被平台取消（runner_id: 0、steps: []，零代码失败）；获用户于 2026-12-11 明确授权（选 B）仅本次以本机 macOS arm64 全量实测（clippy -D warnings 0 警告、cargo test 2,607 passed / 0 failed / 5 ignored、cargo build --release 输出 tokens 1.0.7、cargo doc -D rustdoc::broken-intra-doc-links 0 错误）替代托管 CI / macOS 排队取消 |
