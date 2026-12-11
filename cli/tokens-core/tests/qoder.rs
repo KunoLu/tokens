@@ -24,7 +24,7 @@ use tokens_core::sessions::qoder::{
     collapse_qoder_messages, parse_qoder_segment_file, parse_qoder_transcript_file, QoderSource,
 };
 use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing,
+    parse_local_unified_messages_with_pricing,
     parse_local_unified_messages_with_pricing_uncached, ClientId, LocalParseOptions, PathRoot,
     UnifiedMessage,
 };
@@ -225,9 +225,6 @@ async fn test_qoder_both_editions_are_merged_without_cross_deduplication() {
         &ScannerSettings::default(),
     );
     assert_eq!(scan.get(ClientId::Qoder).len(), 3);
-
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 3);
 
     let messages = parse_uncached(home.path()).await;
     assert_eq!(messages.len(), 3);
@@ -444,10 +441,6 @@ async fn test_qoder_credit_only_rows_are_never_estimated() {
         messages.is_empty(),
         "credit-only rows carry no measured tokens"
     );
-
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 0);
-    assert!(parsed.messages.is_empty());
 }
 
 /// T10: a BYOK row keeps its vendor and every cache bucket, including the 1h
@@ -698,8 +691,9 @@ async fn test_qoder_three_sources_merge_within_an_edition_before_pricing() {
         r#"{"prompt_tokens":20,"completion_tokens":2}"#,
     );
 
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 2);
+    let uncached = parse_uncached(home.path()).await;
+    assert_eq!(uncached.len(), 2);
+    assert!(uncached.iter().all(|message| message.client == "qoder"));
     let pricing = PricingService::new(
         HashMap::from([(
             "claude-sonnet-4-6".into(),
@@ -863,12 +857,11 @@ async fn test_qoder_accepts_only_explicit_extra_local_databases() {
         &options.scanner_settings,
     );
     assert_eq!(scan.qoder_ide_dbs.len(), 1);
-    let parsed = parse_local_clients(options.clone()).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 1);
     let messages = parse_local_unified_messages_with_pricing_uncached(options, None)
         .await
         .unwrap();
     assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].client, "qoder");
     assert_eq!(buckets(&messages), (200, 10, 100, 0));
 }
 
@@ -1536,11 +1529,19 @@ async fn test_qoder_measured_request_time_beats_earlier_file_mtime() {
     let mut options = qoder_options(home.path());
     options.since = Some("2026-11-07".into());
     options.until = Some("2026-11-07".into());
-    let parsed = parse_local_clients(options).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 1);
-    assert_eq!(parsed.messages.len(), 1);
-    assert_eq!(parsed.messages[0].date, "2026-11-07");
-    assert_eq!(parsed.messages[0].output, 40);
+    for filtered in [
+        parse_local_unified_messages_with_pricing_uncached(options.clone(), None)
+            .await
+            .unwrap(),
+        parse_local_unified_messages_with_pricing(options, None)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].client, "qoder");
+        assert_eq!(filtered[0].date, "2026-11-07");
+        assert_eq!(filtered[0].tokens.output, 40);
+    }
 }
 
 #[tokio::test]
@@ -1938,6 +1939,4 @@ async fn test_qoder_absent_installation_degrades_to_empty() {
     let home = common::temp_home();
     let messages = parse_uncached(home.path()).await;
     assert!(messages.is_empty());
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 0);
 }
