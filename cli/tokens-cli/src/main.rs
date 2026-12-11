@@ -1592,7 +1592,15 @@ struct TsTokenContributionData {
 /// the thread's creation (missuo/tokens#64), which in threads exported from
 /// ampcode.com moved a fifth of the tokens off the day they were booked on;
 /// Amp does not delete thread files, so the creation day may drop to its real
-/// total. Claude's and Grok's smaller
+/// total. Antigravity and Antigravity CLI 2: the conversation-database
+/// protobuf model enum is no longer counted as input, cache writes are
+/// extracted, and thinking/response output are mapped correctly; the
+/// databases retain the history behind the corrected lower input totals.
+/// OpenCode 2: `claude-agent` rows whose underlying Claude Code transcript is
+/// present locally yield to `claude` instead of being double-counted under both
+/// clients (missuo/tokens#152); OpenCode retains its SQLite history, so days
+/// with inflated revision-1 totals may drop to their true deduplicated totals.
+/// Claude's and Grok's smaller
 /// corrections are deliberately not bumped: both clients delete old session
 /// files, and a bump would let a total that shrank because history vanished
 /// overwrite the stored one.
@@ -1605,6 +1613,8 @@ fn submit_parser_revision(client: &str) -> u32 {
         "devin-cli" => 2,
         "hermes" => 2,
         "amp" => 2,
+        "antigravity" | "antigravity-cli" => 2,
+        "opencode" => 2,
         _ => 1,
     }
 }
@@ -4434,6 +4444,10 @@ mod submit_parser_revisions {
         assert_eq!(submit_parser_revision("hermes"), 2);
         // missuo/tokens#64: usage moves off the thread creation day.
         assert_eq!(submit_parser_revision("amp"), 2);
+        assert_eq!(submit_parser_revision("antigravity"), 2);
+        assert_eq!(submit_parser_revision("antigravity-cli"), 2);
+        // missuo/tokens#152: claude-agent rows yield to local Claude transcripts.
+        assert_eq!(submit_parser_revision("opencode"), 2);
         assert_eq!(submit_parser_revision("devin-desktop"), 1);
         assert_eq!(submit_parser_revision("claude"), 1);
     }

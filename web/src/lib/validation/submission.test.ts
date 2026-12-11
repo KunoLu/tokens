@@ -9,6 +9,12 @@ import {
   mergeClientBreakdownsWithRegressionGuard,
   type ClientBreakdownData,
 } from "../db/helpers";
+import {
+  SOURCE_COLORS,
+  SOURCE_DISPLAY_NAMES,
+  SOURCE_LOGOS,
+  SUPPORTED_CLIENTS,
+} from "../constants";
 
 // One client, one model, one day; totals are derived so only the revision
 // under test can make the payload invalid.
@@ -70,12 +76,42 @@ function breakdownAt(revision: number, tokens: number): ClientBreakdownData {
   };
 }
 
+test("accepts ARTEX as a distinct client", () => {
+  expect(validateSubmission(submissionAt("artex", 1)).valid).toBe(true);
+});
+
+test("accepts Devin Cloud as a client", () => {
+  expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
+});
+
+test("registers full 60-client web catalog with brand metadata for v27.4.4 compatibility", () => {
+  expect(SUPPORTED_CLIENTS).toHaveLength(60);
+  expect(SOURCE_DISPLAY_NAMES.artex).toBe("ARTEX");
+  expect(SOURCE_COLORS.artex).toBe("#126A9B");
+  expect(SOURCE_LOGOS.artex).toBe("/clients/client-generic.svg");
+  expect(SOURCE_DISPLAY_NAMES["factory-cloud"]).toBe("Factory Cloud");
+  expect(SOURCE_COLORS["factory-cloud"]).toBe("#1F1D1C");
+  expect(SOURCE_LOGOS["factory-cloud"]).toBe("/clients/client-droid.png");
+  expect(SOURCE_DISPLAY_NAMES["devin-cloud"]).toBe("Devin Cloud");
+  expect(SOURCE_COLORS["devin-cloud"]).toBe("#334155");
+  expect(SOURCE_LOGOS["devin-cloud"]).toBe("/clients/client-devin.jpg");
+});
+
 describe("per-client parser revision caps", () => {
   test("caps are pinned per client", () => {
     expect(maxSupportedParserRevision("codex")).toBe(4);
     // missuo/tokens#109: Devin CLI rows sharing a request_id count once.
     expect(maxSupportedParserRevision("devin-cli")).toBe(2);
+    expect(maxSupportedParserRevision("hermes")).toBe(2);
+    expect(maxSupportedParserRevision("amp")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
+    // missuo/tokens#152: OpenCode claude-agent rows yield to Claude transcripts.
+    expect(maxSupportedParserRevision("opencode")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
+    expect(maxSupportedParserRevision("devin-cloud")).toBe(1);
+    expect(maxSupportedParserRevision("artex")).toBe(1);
+    expect(maxSupportedParserRevision("factory-cloud")).toBe(1);
     expect(maxSupportedParserRevision("claude")).toBe(1);
     // Prototype keys are not clients with a raised cap.
     expect(maxSupportedParserRevision("constructor")).toBe(1);
@@ -86,9 +122,15 @@ describe("per-client parser revision caps", () => {
     ["devin-cli", 2],
     ["hermes", 2],
     ["amp", 2],
+    ["antigravity", 2],
+    ["antigravity-cli", 2],
+    ["opencode", 2],
     ["qoder", 1],
     ["kwwk", 1],
     ["trae-cli", 1],
+    ["artex", 1],
+    ["factory-cloud", 1],
+    ["devin-cloud", 1],
     ["claude", 1],
   ] as const) {
     test(`${client} accepts revision ${cap} and rejects ${cap + 1}`, () => {
@@ -99,7 +141,14 @@ describe("per-client parser revision caps", () => {
     });
   }
 
-  for (const client of ["devin-cli", "hermes", "amp"]) {
+  for (const client of [
+    "devin-cli",
+    "hermes",
+    "amp",
+    "antigravity",
+    "antigravity-cli",
+    "opencode",
+  ]) {
     test(`${client} revision 2 corrects the day without letting an old replay restore it`, () => {
       expect(validateSubmission(submissionAt(client, 1)).errors).toEqual([]);
       const clients = new Set([client]);
@@ -150,6 +199,15 @@ function submission(extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
+
+describe("client identifiers", () => {
+  test("factory-cloud client id validates", () => {
+    const payload = submission();
+    payload.summary.clients = ["factory-cloud"];
+    payload.contributions[0].clients[0].client = "factory-cloud";
+    expect(validateSubmission(payload).valid).toBe(true);
+  });
+});
 
 describe("MCP server names opt-in (#121)", () => {
   test("an old CLI's payload still validates, but its names are dropped", () => {

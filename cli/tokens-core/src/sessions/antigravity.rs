@@ -454,7 +454,7 @@ mod tests {
                 SESSION_SECONDS as i64 * 1_000,
             ]
         );
-        assert_eq!(messages[0].tokens.input, 1632, "keep DB token counts");
+        assert_eq!(messages[0].tokens.input, 500, "keep DB token counts");
         assert_eq!(messages[0].model_id, "gemini-3.5-flash-high");
         assert_eq!(
             messages[0].date,
@@ -516,7 +516,7 @@ mod tests {
         let insiders_db = insiders.join("shared.db");
         let other_db = insiders.join("other.db");
 
-        let mut chat_model = enc_len(4, &enc_varint(9, 300));
+        let mut chat_model = enc_len(4, &enc_varint(10, 300));
         chat_model.extend(enc_len(19, b"gemini-3-flash-a"));
         let row = enc_len(1, &chat_model);
         write_conversation(&stable_db, std::slice::from_ref(&row));

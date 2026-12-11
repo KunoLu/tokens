@@ -28,6 +28,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   codebuff: "Codebuff",
   freebuff: "Freebuff",
   droid: "Droid",
+  "factory-cloud": "Factory Cloud",
   openclaw: "OpenClaw",
   hermes: "Hermes Agent",
   pi: "Pi",
@@ -65,6 +66,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   workbuddy: "WorkBuddy",
   "devin-cli": "Devin CLI",
   "devin-desktop": "Devin Desktop",
+  "devin-cloud": "Devin Cloud",
   reasonix: "Reasonix",
   fx: "Fx",
   senpi: "Senpi (OmO Native)",
@@ -80,6 +82,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   hindsight: "Hindsight",
   "craft-agent": "Craft Agent",
   qoder: "Qoder",
+  artex: "ARTEX",
   kwwk: "kwwk",
 };
 
@@ -101,6 +104,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   codebuff: `${GITHUB_CDN_BASE}/client-codebuff.png`,
   freebuff: `${GITHUB_CDN_BASE}/client-freebuff.png`,
   droid: `${GITHUB_CDN_BASE}/client-droid.png`,
+  "factory-cloud": `${GITHUB_CDN_BASE}/client-droid.png`,
   openclaw: `${GITHUB_CDN_BASE}/client-openclaw.jpg`,
   hermes: `${GITHUB_CDN_BASE}/client-hermes.png`,
   pi: `${GITHUB_CDN_BASE}/client-pi.png`,
@@ -142,6 +146,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
     `${GITHUB_CDN_BASE}/client-workbuddy.png`,
   "devin-cli": `${GITHUB_CDN_BASE}/client-devin.jpg`,
   "devin-desktop": `${GITHUB_CDN_BASE}/client-devin.jpg`,
+  "devin-cloud": `${GITHUB_CDN_BASE}/client-devin.jpg`,
   reasonix: `${GITHUB_CDN_BASE}/client-generic.svg`,
   fx: `${GITHUB_CDN_BASE}/client-fx.png`,
   senpi: `${GITHUB_CDN_BASE}/client-senpi.png`,
@@ -157,6 +162,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   hindsight: `${GITHUB_CDN_BASE}/client-hindsight.png`,
   "craft-agent": `${GITHUB_CDN_BASE}/client-craft-agent.png`,
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
 };
 
@@ -171,6 +177,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   codebuff: "#7C3AED",
   freebuff: "#38BDF8",
   droid: "#1F1D1C",
+  "factory-cloud": "#1F1D1C",
   openclaw: "#EF4444",
   hermes: "#FFD700",
   pi: "#6366F1",
@@ -203,6 +210,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   workbuddy: "#2563EB",
   "devin-cli": "#334155",
   "devin-desktop": "#334155",
+  "devin-cloud": "#334155",
   reasonix: "#6366F1",
   fx: "#0070F3",
   senpi: "#2F6F63",
@@ -219,21 +227,23 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   "craft-agent": "#F97316",
   "trae-cli": "#00BFA5",
   qoder: "#2ADB5C",
+  artex: "#126A9B",
   kwwk: "#F5B800",
 };
 
 /**
- * Every client the CLI scans, in display order.
+ * Every client supported by the web catalog, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 57 entries,
- * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
- * scan path of their own. Kept as an explicit list rather than derived from
+ * 60 entries covering the full upstream v27.4.4 CLI client catalog, excluding
+ * the two filter-only aliases (`synthetic`, `9router`) that have no scan path
+ * of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
  */
 export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "amp",
   "antigravity",
   "antigravity-cli",
+  "artex",
   "augment",
   "cherrystudio",
   "claude",
@@ -247,9 +257,11 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "crush",
   "cursor",
   "devin-cli",
+  "devin-cloud",
   "devin-desktop",
   "droid",
   "dsh",
+  "factory-cloud",
   "freebuff",
   "fx",
   "gemini",
