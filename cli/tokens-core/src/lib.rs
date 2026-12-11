@@ -3378,6 +3378,10 @@ fn parse_all_messages_streaming<S: MessageSink>(
         let devin_cloud_outcomes: Vec<CachedParseOutcome> = scan_result
             .get(ClientId::DevinCloud)
             .par_iter()
+            // Verify credential-scope eligibility before consulting the
+            // persistent source cache; otherwise a warm cache hit on an
+            // untouched usage.json would bypass parse_devin_cloud_file.
+            .filter(|path| sessions::devin_cloud::usage_cache_is_eligible(path))
             .map(|path| {
                 load_or_parse_source(
                     message_cache::CacheIdentity::for_client(ClientId::DevinCloud),

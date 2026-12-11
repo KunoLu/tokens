@@ -12,7 +12,7 @@ sync_scope:
   - "packages/cli"
   - "web"
 created_at: "2026-12-12T00:09:27+08:00"
-updated_at: "2026-12-12T00:19:46+08:00"
+updated_at: "2026-12-12T00:37:31+08:00"
 completed_at: null
 ---
 # PR 3：安全数据源 + 跨平台 CLI 修复 + API 308 重定向（v1.1.0）
@@ -40,11 +40,11 @@ completed_at: null
 
 ### CLI
 - `cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings`：通过，0 警告、0 错误。
-- `cargo test --manifest-path cli/Cargo.toml`：全绿，19 个测试套共 **2,639 passed / 0 failed / 5 ignored**（其中 `tokens-cli` 单元测试 295 passed + 1 ignored、`amp_sync` 18/18、`tokens-core` 单元测试 2,207 passed + 2 ignored、`anthropic_catalog` 2 ignored、`devin_cloud` 3/3、`trae_cli` 19/19、`qoder` 31/31、`hermes` 25/25、`inference_speed` 5/5、`opencode_claude_agent` 1/1，其余集成测试与 doctests 全绿；5 个 ignored 不计入通过）。
-- `cargo test --manifest-path cli/Cargo.toml -p tokens-cli reads_export_in_supported_encodings` & `rejects_invalid_export_encoding`：通过，**2 passed / 0 failed**（各 1/1）。
+- `cargo test --manifest-path cli/Cargo.toml`：全绿，19 个测试套共 **2,640 passed / 0 failed / 5 ignored**（其中 `tokens-cli` 单元测试 295 passed + 1 ignored、`amp_sync` 18/18、`tokens-core` 单元测试 2,207 passed + 2 ignored、`anthropic_catalog` 2 ignored、`devin_cloud` 4/4、`trae_cli` 19/19、`qoder` 31/31、`hermes` 25/25、`inference_speed` 5/5、`opencode_claude_agent` 1/1，其余集成测试与 doctests 全绿；5 个 ignored 不计入通过）。
+- `cargo test --manifest-path cli/Cargo.toml -p tokens-cli -- reads_export_in_supported_encodings rejects_invalid_export_encoding`：通过，**2 passed / 0 failed**（各 1/1）。
 - `cargo test --manifest-path cli/Cargo.toml -p tokens-core parser_version`：通过，**23 passed / 0 failed**（核实 `ClientId::Codex == 22`、`TRAE_CLI_PARSER_OFFSET == 4`、`ClientId::TraeCli == 26`、`ClientId::DevinCloud == 1`）。
 - `cargo test --manifest-path cli/Cargo.toml -p tokens-core --test trae_cli`：通过，**19 passed / 0 failed**（含 18 项既有 `v1.0.7` 测试 + 1 项新增 `legacy_coco_traces_are_discovered_and_counted_under_trae_cli`）。
-- `cargo test --manifest-path cli/Cargo.toml -p tokens-core --test devin_cloud`：通过，**3 passed / 0 failed**。
+- `cargo test --manifest-path cli/Cargo.toml -p tokens-core --test devin_cloud`：通过，**4 passed / 0 failed**（含新增热缓存回归测试 `devin_cloud_warm_persistent_cache_respects_credential_scope_changes`）。
 - `cargo test --manifest-path cli/Cargo.toml -p tokens-cli devin_cloud`：通过，**6 passed / 0 failed**。
 - `cargo build --release --manifest-path cli/Cargo.toml -p tokens-cli && cli/target/release/tokens --version`：构建通过，输出 **`tokens 1.0.7`**（版本号未变动）。
 - `RUSTDOCFLAGS="-D rustdoc::broken-intra-doc-links" cargo doc --manifest-path cli/Cargo.toml --no-deps`：通过，0 断链错误。
@@ -55,7 +55,7 @@ completed_at: null
 - `cd web && bun run typecheck`：通过，0 errors。
 - `cd web && bun test`：全绿，**192 pass / 0 fail**（23 个测试文件，5,669 expect() calls；含 `src/lib/canonicalUrl.test.ts` 3 pass / 0 fail）。
 - `cd web && bun run test:node`：全绿，**2 pass / 0 fail**。
-- `cd web && env -u DATABASE_URL bun run build`：通过（Compiled in 2.7s，TypeScript 3.9s，43/43 静态页生成）。
+- `cd web && env -u DATABASE_URL bun run build`：通过（Compiled in 2.9s，TypeScript 3.7s，43/43 静态页生成）。
 
 ### 静态红线扫描
 - `rg -n "bunx tokens@latest|npx tokens@latest" cli/ web/ README*`：命中数 **`0`**。
@@ -79,13 +79,13 @@ completed_at: null
 | A | `cli/tokens-cli/src/devin_cloud.rs` | 26580 | `86c381e1c1886147190b7b938e56bf6eb07ed60a14cfe3e9cf638b6a55157526` |
 | M | `cli/tokens-cli/src/main.rs` | 164848 | `b6795547b98110777f5f493d1120cc86114f0b355dc5f787281b47f6131581e5` |
 | M | `cli/tokens-core/src/clients.rs` | 92423 | `3761d0380a7f02bc3d4636bee0ec926c2db11c7c9b8c6beb79aaabc96c9b3044` |
-| M | `cli/tokens-core/src/lib.rs` | 611438 | `af6e400632e751845569c59140ab743b7c336ec36a44a3b4a97fe8ea6281dc19` |
+| M | `cli/tokens-core/src/lib.rs` | 611738 | `d86075c85d62fc83a74b18304e463fa8b42f2d871ecb88a4a6900aff6fab2e61` |
 | M | `cli/tokens-core/src/message_cache.rs` | 333233 | `b50fee474b785fa93e819bff84a535a687b0aa80d522be84a5fc9f310903eaaf` |
 | M | `cli/tokens-core/src/scanner.rs` | 399746 | `85b954022243cf7bf7d0b4cbb874f0bf556046ee4f80b1a05ce6b0d7b1af36e9` |
 | A | `cli/tokens-core/src/sessions/devin_cloud.rs` | 13251 | `90c49f781893ac48dd923890f7caf6003edc062710401cefcd1925ae6873e2c5` |
 | M | `cli/tokens-core/src/sessions/mod.rs` | 26708 | `8b9993492fad258e7e25abe56c895339014537939df4e80c4d86b391923c5701` |
 | M | `cli/tokens-core/src/sessions/trae_cli.rs` | 65290 | `e5d7a4288e97976ff2a6abbcade363e5924bed4e15a7172b31ec6c05a5a7cb66` |
-| A | `cli/tokens-core/tests/devin_cloud.rs` | 9745 | `3f3a69d6183dfbb0201c8df437795581cf03bb25245d04370c2b62a63f8ef532` |
+| A | `cli/tokens-core/tests/devin_cloud.rs` | 14317 | `5c5c69eac7fac1451f4d214fcb9f5184a1187519a22c1c4dc281bfdc1a0aafb9` |
 | M | `cli/tokens-core/tests/trae_cli.rs` | 42121 | `3b6d04def86d7303cd74b7fc0e5ac357a876da0596e3413d174a1c100aefa762` |
 | M | `packages/cli/src/index.ts` | 8204 | `3682131027a95e16c8b4b635bddf920269eb9a1477afebf659673f6d22c3bf73` |
 | M | `web/src/app/api/embed/[username]/svg/route.ts` | 10444 | `951664c80a25c199239cc5e9f824cc03a10edd1b7c667865ce6beab15d1cdebe` |
@@ -100,3 +100,4 @@ completed_at: null
 | 2026-12-12T00:09:27+08:00 | planned | in-progress | agy：开始 PR 3（#155 + #162 + #168 + #174 Part A + #167） | 基线 main@b56a39bfadfb3c8a6d4a7a7388a461bdab8fdd98；已切出分支 sync/v1.1.0-pr3-sources-crossplat-308；按已确认 v1.1.0 PRD 实施 |
 | 2026-12-12T00:19:46+08:00 | in-progress | in-progress | agy：完成 PR 3 全部 5 项上游合入、本地红线适配与 CLI/Web 全量本地验证 | clippy 0 警告；cargo test 2,639 passed / 0 failed / 5 ignored（import encoding 2/2、parser_version 23/23 含 Codex=22 与 TraeCli=26、trae_cli 19/19、devin_cloud 3/3、tokens-cli devin_cloud 6/6）；release 输出 tokens 1.0.7；rustdoc 0 断链；packages/cli tsc 0 错误；web lint/typecheck/bun test (192 pass, canonicalUrl 3/3)/test:node (2 pass)/offline build (43/43) 全绿；静态红线 rg 0 命中 |
 | 2026-12-12T00:19:46+08:00 | in-progress | checking | agy：全量本地验证与 Mode C 文件证据齐备，推进至 checking 并提交推送创建 PR | scope=[ai/tasks, cli, packages/cli, web]；24 文件相对 main 变更已核验（23 文件真实 SHA-256 + task.md 自排除）；零越界（Cargo.toml/Cargo.lock/README/middleware.ts/index.md/版本号 1.0.7 全未改动），待独立会话审查与 CI 检查 |
+| 2026-12-12T00:37:31+08:00 | checking | checking | agy：修复 `/ponytail-review` R1 Must fix #1（`devin-cloud` 热缓存跳过凭据指纹校验），新增热缓存回归测试并完成全量重测 | 在 `cli/tokens-core/src/lib.rs` 调用 `load_or_parse_source` 前增加 `sessions::devin_cloud::usage_cache_is_eligible(path)` 过滤（确认 `parse_all_messages_streaming` 为唯一读取入口无遗漏）；`cli/tokens-core/tests/devin_cloud.rs` 新增 `devin_cloud_warm_persistent_cache_respects_credential_scope_changes`（先复现失败后转绿，覆盖切换 API key、增加 `--user` 过滤、切换 `DEVIN_API_KEY` 与恢复原凭据）；全量重测通过：clippy 0 警告、cargo test 19 套件 2,640 passed / 0 failed / 5 ignored（import encoding 2/2、parser_version 23/23 含 Codex=22/TraeCli=26、trae_cli 19/19、devin_cloud 4/4、tokens-cli devin_cloud 6/6）、release 输出 tokens 1.0.7、rustdoc 0 断链、packages/cli tsc 0 错误、web lint/typecheck/bun test (192 pass)/test:node (2 pass)/offline build (43/43) 全绿、rg 红线 0 命中；23 个非自引用文件字节数与 SHA-256 100% 重算核验一致 |

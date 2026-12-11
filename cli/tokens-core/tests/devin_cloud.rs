@@ -8,7 +8,10 @@ use serial_test::serial;
 use tokens_core::pricing::{litellm::ModelPricing, PricingService};
 use tokens_core::scanner::ScannerSettings;
 use tokens_core::sessions::devin_cloud::{credentials_identity, DevinCloudCredentials};
-use tokens_core::{parse_local_unified_messages_with_pricing_uncached, LocalParseOptions};
+use tokens_core::{
+    parse_local_unified_messages_with_pricing, parse_local_unified_messages_with_pricing_uncached,
+    LocalParseOptions,
+};
 
 struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
@@ -19,6 +22,10 @@ impl EnvGuard {
                 .map(|key| (*key, std::env::var_os(key)))
                 .collect(),
         )
+    }
+
+    fn set(&self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
+        unsafe { std::env::set_var(key, value) };
     }
 
     fn remove(&self, key: &'static str) {
@@ -282,4 +289,125 @@ async fn devin_cloud_cache_requires_matching_credential_scope() {
             .await
             .unwrap();
     assert!(messages.is_empty());
+}
+
+#[tokio::test]
+#[serial]
+async fn devin_cloud_warm_persistent_cache_respects_credential_scope_changes() {
+    let home_dir = common::temp_home();
+    let home = home_dir.path();
+    let env = EnvGuard::capture(&[
+        "DEVIN_API_KEY",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "TOKENS_CONFIG_DIR",
+    ]);
+    env.remove("DEVIN_API_KEY");
+    env.set("HOME", home);
+    env.set("XDG_CONFIG_HOME", home.join(".config"));
+    env.set("XDG_CACHE_HOME", home.join(".cache"));
+    env.set("TOKENS_CONFIG_DIR", config_dir(home));
+
+    let credentials_a = DevinCloudCredentials {
+        api_key: "devin_key_a".to_string(),
+        user_ids: Vec::new(),
+        created_at: "2026-11-14T00:00:00Z".to_string(),
+    };
+    let mut cache: serde_json::Value = serde_json::from_str(CACHE).unwrap();
+    cache["identity"] = serde_json::json!(credentials_identity(&credentials_a));
+    let usage_path = write_devin_cloud_cache(home, &serde_json::to_string(&cache).unwrap());
+    let cache_dir = usage_path.parent().unwrap();
+    let credentials_path = cache_dir.join("credentials.json");
+    fs::write(
+        &credentials_path,
+        serde_json::to_string(&credentials_a).unwrap(),
+    )
+    .unwrap();
+
+    let usage_meta_before = fs::metadata(&usage_path).unwrap();
+
+    // Warm the persistent source cache under credentials A.
+    let messages = parse_local_unified_messages_with_pricing(devin_cloud_options(home), None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].client.as_str(), "devin-cloud");
+    assert_eq!(messages[0].session_id.as_str(), "session-cloud-1");
+    assert!(
+        fs::read_dir(config_dir(home).join("cache"))
+            .unwrap()
+            .next()
+            .is_some(),
+        "persistent source cache should be populated after first scan"
+    );
+
+    // Switch saved API key to credentials B without touching usage.json.
+    let credentials_b = DevinCloudCredentials {
+        api_key: "devin_key_b".to_string(),
+        user_ids: Vec::new(),
+        created_at: "2026-11-14T00:01:00Z".to_string(),
+    };
+    fs::write(
+        &credentials_path,
+        serde_json::to_string(&credentials_b).unwrap(),
+    )
+    .unwrap();
+    let usage_meta_after = fs::metadata(&usage_path).unwrap();
+    assert_eq!(usage_meta_before.len(), usage_meta_after.len());
+    assert_eq!(
+        usage_meta_before.modified().unwrap(),
+        usage_meta_after.modified().unwrap()
+    );
+
+    let messages = parse_local_unified_messages_with_pricing(devin_cloud_options(home), None)
+        .await
+        .unwrap();
+    assert!(
+        messages.is_empty(),
+        "warm persistent cache must not return stale Devin Cloud rows after switching API key"
+    );
+
+    // Restrict the same API key with a --user filter without touching usage.json.
+    let credentials_a_filtered = DevinCloudCredentials {
+        api_key: "devin_key_a".to_string(),
+        user_ids: vec!["alice@example.com".to_string()],
+        created_at: "2026-11-14T00:02:00Z".to_string(),
+    };
+    fs::write(
+        &credentials_path,
+        serde_json::to_string(&credentials_a_filtered).unwrap(),
+    )
+    .unwrap();
+    let messages = parse_local_unified_messages_with_pricing(devin_cloud_options(home), None)
+        .await
+        .unwrap();
+    assert!(
+        messages.is_empty(),
+        "warm persistent cache must not return stale Devin Cloud rows after adding --user filter"
+    );
+
+    // Switch to DEVIN_API_KEY env credential without touching usage.json.
+    fs::remove_file(&credentials_path).unwrap();
+    env.set("DEVIN_API_KEY", "devin_env_key_c");
+    let messages = parse_local_unified_messages_with_pricing(devin_cloud_options(home), None)
+        .await
+        .unwrap();
+    assert!(
+        messages.is_empty(),
+        "warm persistent cache must not return stale Devin Cloud rows after DEVIN_API_KEY changes"
+    );
+
+    // Restoring matching credentials A makes the untouched usage.json eligible again.
+    env.remove("DEVIN_API_KEY");
+    fs::write(
+        &credentials_path,
+        serde_json::to_string(&credentials_a).unwrap(),
+    )
+    .unwrap();
+    let messages = parse_local_unified_messages_with_pricing(devin_cloud_options(home), None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].session_id.as_str(), "session-cloud-1");
 }
