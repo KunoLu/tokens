@@ -35,7 +35,7 @@ profiles, contribution graphs, and embeddable cards.
 Fork chain: [junhoyeo/tokscale](https://github.com/junhoyeo/tokscale) →
 [missuo/tokens](https://github.com/missuo/tokens) → this repository. The CLI
 command set follows upstream, and parser fixes are cherry-picked onto this
-fork's `1.0.x` line. The site has diverged:
+fork's `1.x` line. The site has diverged:
 
 | | Upstream (missuo/tokens) | This fork |
 |---|---|---|
@@ -103,12 +103,47 @@ clear old credentials, and pin it to your site — runnable straight from the
 repo's public GitHub (pinned to a reviewed tag or commit, never a moving branch):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.sh | bash -s -- https://<your-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<your-domain>
 ```
 
 After onboarding, `enable-tokens-service.sh` (Linux) and
 `register-tokens-submit-task.ps1` (Windows) set up resident auto-submission —
 your deployed site serves them; the docs page shows the exact commands.
+
+### Upgrade the CLI
+
+**macOS**
+
+```sh
+brew upgrade owo-network/brew/tokens
+```
+
+Do not start or restart a resident background service after upgrading — it
+bypasses `TOKENS_API_URL` in your shell alias and submits usage upstream.
+
+**Linux**
+
+```sh
+curl -fsSL https://<your-domain>/install.sh | TOKENS_NO_SERVICE=1 sh
+```
+
+Your existing systemd drop-in pointing to your site is preserved. If you
+previously enabled the resident service with `enable-tokens-service.sh`, run
+`systemctl --user restart tokens` after upgrading.
+
+**Windows**
+
+```powershell
+npm i -g tokens-cli@latest
+```
+
+Your existing PowerShell `$PROFILE` function continues to apply automatically —
+no need to rerun `pre-install-tokens.ps1`.
+
+**Refresh historical counts:** After upgrading, run `tokens submit` to
+automatically supersede corrected Antigravity, OpenCode, and Codex history. If
+you were affected by WorkBuddy duplicate-session inflation or OpenCode full-day
+zeroing, run `tokens submit --replace`.
 
 See [docs/deploy/tokens-cli-usage.en.md](./docs/deploy/tokens-cli-usage.en.md).
 
@@ -131,10 +166,12 @@ Separate from the Docker stack. Project `kunolu-tokens`, free
 [docs/deploy/vercel/README.en.md](./docs/deploy/vercel/README.en.md).
 
 ## Supported clients
-57 clients in the scanner catalog are detected automatically — if one is
-installed and has written sessions, it is counted. The docs page renders the
-live list from that catalog. Parser and pricing fixes are taken from upstream;
-this fork does not republish them as `27.x`.
+60 clients in the site catalog (58 scanned directly by this fork's CLI, plus
+`artex` and `factory-cloud` registered for upstream CLI compatibility) are
+accepted automatically — if one is installed and has written sessions, it is
+counted. The docs page renders the live list from that catalog. Parser and
+pricing fixes are taken from upstream; this fork does not republish them as
+`27.x`.
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -166,7 +203,8 @@ this fork does not republish them as `27.x`.
 | Kiro | `~/.kiro/sessions/cli/`, `~/.local/share/kiro-cli/data.sqlite3` |
 | [Warp](https://www.warp.dev/) / Oz | `tokens warp sync` → `~/.config/tokens/warp-cache/usage.json` |
 | [Trae](https://www.trae.ai/) | `tokens trae sync` → `~/.config/tokens/trae-cache/sessions/` (international account usage API). The Trae / Trae CN desktop apps keep chat in an encrypted `ModularData/ai-agent/database.db` and write no readable token counts |
-| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) 2.0 | `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/` (override with `TRAE_HOME` / `TRAECLI_HOME`) |
+| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) | `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/` (v2.0, override with `TRAE_HOME` / `TRAECLI_HOME`); legacy v1 (CoCo) `coco/sessions/<uuid>/traces.jsonl` under the user cache directory |
+| [Devin Cloud](https://devin.ai/) | `tokens devin-cloud sync` → `~/.config/tokens/devin-cloud-cache/usage*.json` (opt-in; off by default in `submit`) |
 | [Antigravity](https://antigravity.google/) | `~/.gemini/antigravity/conversations/*.db`, `~/.gemini/antigravity-insiders/conversations/*.db` (current builds); older builds via `tokens antigravity sync` → `~/.config/tokens/antigravity-cache/sessions/` |
 | [OpenClaw](https://openclaw.ai/) | `~/.openclaw/agents/` |
 | [Codebuff](https://codebuff.com/) | `~/.config/manicode/` |
@@ -250,7 +288,7 @@ threads in this case; it cannot recover undiscovered threads.
 ## Repository layout
 
 ```text
-cli/                 Rust workspace — tokens CLI (upstream command set, 1.0.x version line)
+cli/                 Rust workspace — tokens CLI (upstream command set, 1.x version line)
 web/                 Next.js app — leaderboard, teamboard, auth, profiles, embeds
 packages/            npm distribution packages (CLI + platform binaries)
 docs/deploy/         Self-host deployment (checklist, Docker assets, CLI guide)

@@ -2,9 +2,36 @@
 
 [English](./CHANGELOG.md)
 
-本文件只记录本仓库发布的 tag。版本线是 `1.0.x`。`v27.x` 属于上游 `missuo/tokens`，不是本 fork 的发布版本。
+本文件只记录本仓库发布的 tag。版本线是 `1.x`。`v27.x` 属于上游 `missuo/tokens`，不是本 fork 的发布版本。
 
 ## [Unreleased]
+
+## [1.1.0] - 2026-12-12
+
+### 新增
+
+- 全站紫色 `#7C3AED` 主题 2026 年度回顾（Tokens Wrapped），覆盖 `/wrapped`、`/wrapped/2026`、`/u/[username]/wrapped/2026` 与 `/api/users/[username]/wrapped/[year]`（#40；上游 v27.4.2–v27.4.3）：包含 7 章节全屏故事模式、53 周热力图、里程碑时间线、周节奏与 Top 5 峰值日、脱敏设备与 MCP 分布、深紫夜空 / 纸白双主题 `/api/og?mode=wrapped` 分享卡（底部 `SITE_HOST` 水印）、本仓邮箱 `/login` 认证跳回，以及完整 `en` / `zh-CN` / `ja` 三语覆盖。切换私密模式、清空提交数据或注销账号时，以 `{ expire: 0 }` 同步硬失效 `wrapped:<username>`、`wrapped-rankings` 与 `wrapped-rankings:2026` 缓存。
+- 支持旧版 TRAE CLI（v1 / CoCo）`traces.jsonl` 流式叶子节点去重解析，同时保留本仓 `token_count` 优先策略与 `.jsonl.zst` 损坏帧拒绝逻辑（#39；上游 v27.4.2）。
+- 新增 Devin Cloud CLI 采集（`tokens devin-cloud login|logout|status|sync`），支持与本地 `devin-cli` / `devin-desktop` 按精确 `session_id` 本地优先去重，默认不上报（`submit_default: false`，需显式 opt-in），凭据以 `0600` 权限独立存于 `devin-cloud-cache/credentials.json`（#39；上游 v27.4.2）。
+- Web 客户端目录与提交校验由 57 扩展至 60 个：注册 `artex`、`factory-cloud` 与 `devin-cloud`，全面兼容上游 `v27.4.4` CLI 提交（#38；上游 v27.4.2）。本仓 CLI 本地扫描 58 个客户端（跳过 ARTEX `psql` 采集，暂缓 Factory Cloud CLI）。
+- 在站点 `/docs`（`en` / `zh-CN` / `ja`）、`docs/deploy/tokens-cli-usage*.md` 与 `README*.md` 新增本仓自托管双语 CLI 升级指引：macOS 执行 `brew upgrade owo-network/brew/tokens`（不启动或重启常驻后台服务）、Linux 执行 `curl -fsSL https://<站点域名>/install.sh | TOKENS_NO_SERVICE=1 sh`（保留既有 systemd drop-in，若已启常驻服务则补跑 `systemctl --user restart tokens`）、Windows 执行 `npm i -g tokens-cli@latest`（原有 PowerShell `$PROFILE` 函数自动生效），并附升级后历史统计刷新指引。
+
+### 修复
+
+- 修复 Antigravity protobuf 用量字段解码：不再把字段 `#1`（模型枚举）误计为 input，提取缓存写入（`#4`），`#10` 缺失时回退 `#3 - #9`，并将本仓 `is_rejected_generation` 豁免字段扩至 `[2, 3, 4, 5, 9, 10]`；CLI 与 Web 同步将 `antigravity` / `antigravity-cli` 解析修订号升至 `2`（#38；上游 v27.4.2）。
+- 修复 WorkBuddy 复制会话跨文件重复计数：按 provider message ID、event ID 与时间戳联合去重；提交解析修订号维持 `1`，避免已清理旧日志用户的线上历史被误抹（#38；上游 v27.4.2）。
+- 修复 OpenCode `claude-agent` 与本地 Claude Code 重复计数：优先采用本地 `~/.claude/projects` 完整记录（`native.sessionID` 及 ±10 分钟精确 token 兜底匹配），超出本地保留期的历史仍保留 OpenCode 兜底；CLI 与 Web 同步将 `opencode` 解析修订号升至 `2`（#38；上游 v27.4.2）。
+- 修复 Codex 首轮对话丢失启动快照 `thread_settings_applied` 的 `selected_speed`，并保护 `compacted` 重放不篡改已锁定速度；Web 端 `codex` 解析修订号维持 `4`（#38；上游 v27.4.4）。
+- 修复 Windows 长路径（`win32` 路径长度 `>= 260` 时通过 `toNamespacedPath` 启动内置二进制）以及 `tokens import` 读取 PowerShell UTF-8 / UTF-8 BOM / UTF-16 LE/BE BOM 导出文件的问题（#39；上游 v27.4.3）。
+- 修正 CLI 三语（`en` / `ja` / `zh-CN`）中 Cursor 会话过期提示命令为 `'tokens cursor login'`（#39；上游 v27.4.4）。
+- API 用户名大小写规范化 `308` 重定向改为优先基于 `NEXT_PUBLIC_URL` 构造目标地址（缺失或非法时安全回退 `request.url`），覆盖 `/api/users/[username]`、`/api/embed/[username]/svg` 与 `/api/users/[username]/wrapped/[year]`（#39、#40；上游 v27.4.3）。
+
+### 变更
+
+- **无数据库 Schema 迁移。** `CACHE_FORMAT_VERSION` 保持 **9**；仅 `parser_version` 变更的客户端自动局部刷新本地解析缓存（`Codex` `21 -> 22`、`TraeCli` `24 -> 26`、`Antigravity` / `AntigravityCli` `1 -> 2`、`WorkBuddy` `1 -> 2`，以及新增的 `DevinCloud` `1`），无需清空全局缓存。
+- **历史统计回落说明与刷新指引：** Antigravity 解码修正、OpenCode `claude-agent` 去重与 WorkBuddy 复制会话去重后，受影响用户的历史统计可能出现合理回落。升级后常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，请执行 `tokens submit --replace`。
+- 清理 6 个上游遗留死代码 Rust 模块与冗余 Cargo 依赖（保留 `assert_cmd` 及本仓全量测试断言），并将 `.github/workflows/publish-cli.yml` 中的 `mlugg/setup-zig@v2` 替换为带缓存与 SHA-256 校验的官方 Zig `0.13.0` 直装（#37；上游 v27.4.2–v27.4.3）。
+- 同步对齐上游 `missuo/tokens v27.4.4`。本仓 Cargo workspace 与全部 `packages/cli*` 清单版本推进至 `1.1.0`，5 处 `PINNED_SCRIPTS_REF`（`web/src/lib/scriptsRef.ts`、`README.md`、`README_zh.md`、`docs/deploy/tokens-cli-usage.md`、`docs/deploy/tokens-cli-usage.en.md`）由 `v1.0.7` 推进至 `v1.1.0`（推送 `v1.1.0` tag 后脚本直链可用）。`/install.sh` 仍拉取上游 `missuo/tokens` 最新 Release 二进制（本次准备时为 `v27.4.4`），不安装本仓构建的 CLI。
 
 ## [1.0.7] - 2026-11-28
 

@@ -60,11 +60,13 @@ const CLIENT_GRID: ReadonlyArray<{ id: string; name: string; logo: string }> = [
 
 // Commands stay literal; the notes beside them are dictionary keys resolved
 // at render, so the arrays keep working as plain module constants.
+const BREW_UPGRADE_COMMAND = "brew upgrade owo-network/brew/tokens";
+
 const MACOS = [
   { command: BREW_INSTALL_COMMAND, note: "docs.note.install" },
   { command: "tokens login", note: "docs.note.signIn" },
-  // brew services start tokens would bypass the shell alias and submit
-  // upstream; serve in the foreground honors TOKENS_API_URL.
+  // Starting a Homebrew background service would bypass the shell alias and
+  // submit upstream; serve in the foreground honors TOKENS_API_URL.
   { command: "tokens serve", note: "docs.note.submitAuto" },
 ] as const;
 
@@ -202,7 +204,7 @@ export default async function DocsPage() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="macos" className="mt-4 flex flex-col gap-3">
+            <TabsContent value="macos" className="mt-4 flex flex-col gap-3 data-ending-style:hidden">
               <CommandBlock
                 commands={[
                   ...localize(t, [MACOS[0]]),
@@ -225,9 +227,20 @@ export default async function DocsPage() {
                   {t("docs.cliGuideLink")}
                 </a>
               </p>
+              <h3 className="mt-2 text-sm font-medium text-foreground">
+                {t("docs.upgradeTitle")}
+              </h3>
+              <CommandBlock
+                commands={[
+                  { command: BREW_UPGRADE_COMMAND, note: t("docs.note.upgrade") },
+                ]}
+              />
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {t("docs.upgradeMacosNote")}
+              </p>
             </TabsContent>
 
-            <TabsContent value="linux" className="mt-4 flex flex-col gap-3">
+            <TabsContent value="linux" className="mt-4 flex flex-col gap-3 data-ending-style:hidden">
               <CommandBlock
                 commands={[
                   { command: `curl -fsSL ${siteUrl}/install.sh | sh`, note: t("docs.note.install") },
@@ -244,9 +257,21 @@ export default async function DocsPage() {
                 <code className="font-mono text-[13px]">tokens serve</code>{" "}
                 {t("docs.linuxNote")}
               </p>
+              <h3 className="mt-2 text-sm font-medium text-foreground">
+                {t("docs.upgradeTitle")}
+              </h3>
+              <CommandBlock
+                commands={[
+                  { command: `curl -fsSL ${siteUrl}/install.sh | TOKENS_NO_SERVICE=1 sh`, note: t("docs.note.upgrade") },
+                  { command: "systemctl --user restart tokens", note: t("docs.note.restartService") },
+                ]}
+              />
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {t("docs.upgradeLinuxNote")}
+              </p>
             </TabsContent>
 
-            <TabsContent value="windows" className="mt-4 flex flex-col gap-3">
+            <TabsContent value="windows" className="mt-4 flex flex-col gap-3 data-ending-style:hidden">
               <CommandBlock
                 commands={[
                   { command: preinstallPs1, note: t("docs.note.preinstall") },
@@ -260,10 +285,27 @@ export default async function DocsPage() {
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {t("docs.windowsNote")}
               </p>
+              <h3 className="mt-2 text-sm font-medium text-foreground">
+                {t("docs.upgradeTitle")}
+              </h3>
+              <CommandBlock
+                commands={[
+                  { command: "npm i -g tokens-cli@latest", note: t("docs.note.upgrade") },
+                ]}
+              />
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {t("docs.upgradeWindowsNote")}
+              </p>
             </TabsContent>
           </Tabs>
           <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
             {t("docs.loginHint")}
+          </p>
+          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+            {richText(t("docs.upgradeRefreshHint"), {
+              submit: <code className="font-mono text-[13px]">tokens submit</code>,
+              replace: <code className="font-mono text-[13px]">tokens submit --replace</code>,
+            })}
           </p>
         </Section>
 

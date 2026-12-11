@@ -25,7 +25,7 @@
 
 ## 本 fork 与上游的差异
 
-Fork 链路：[junhoyeo/tokscale](https://github.com/junhoyeo/tokscale) → [missuo/tokens](https://github.com/missuo/tokens) → 本仓库。CLI 命令集跟随上游，解析器修复拣入本仓的 `1.0.x` 版本线。站点已分叉：
+Fork 链路：[junhoyeo/tokscale](https://github.com/junhoyeo/tokscale) → [missuo/tokens](https://github.com/missuo/tokens) → 本仓库。CLI 命令集跟随上游，解析器修复拣入本仓的 `1.x` 版本线。站点已分叉：
 
 | | 上游（missuo/tokens） | 本 fork |
 |---|---|---|
@@ -79,10 +79,38 @@ TOKENS_API_URL=https://<你的域名> tokens login --private   # 可选：隐藏
 每条命令都要带 `TOKENS_API_URL`（或在当前 shell 里 export 一次）——CLI 默认指向上游站，凭据也不记自己属于哪个站。仓库根目录还提供 `pre-install-tokens.sh` / `pre-install-tokens.ps1` 一键预安装脚本：装 CLI、清旧凭据、把默认指向固定到你的站。可直接从本仓库的 GitHub 公开地址远程执行（钉住审过的 tag 或 commit，不跟随分支漂移）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.sh | bash -s -- https://<你的域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<你的域名>
 ```
 
 预装完成后，`enable-tokens-service.sh`（Linux）与 `register-tokens-submit-task.ps1`（Windows）可配置常驻自动提交——由你部署的站点提供下载，docs 页有现成命令，详见手册。
+
+### 升级 CLI
+
+**macOS**
+
+```sh
+brew upgrade owo-network/brew/tokens
+```
+
+升级后请勿启动或重启常驻后台服务——它会绕过 shell alias 中的 `TOKENS_API_URL`，导致用量误报到上游。
+
+**Linux**
+
+```sh
+curl -fsSL https://<你的域名>/install.sh | TOKENS_NO_SERVICE=1 sh
+```
+
+原有指向本站的 systemd drop-in 配置会保留。若此前已通过 `enable-tokens-service.sh` 启用了常驻服务，升级后执行 `systemctl --user restart tokens`。
+
+**Windows**
+
+```powershell
+npm i -g tokens-cli@latest
+```
+
+原有的 PowerShell `$PROFILE` function 会自动生效，无需重跑 `pre-install-tokens.ps1`。
+
+**刷新历史统计：** 升级后运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，执行 `tokens submit --replace`。
 
 详见 [docs/deploy/tokens-cli-usage.md](./docs/deploy/tokens-cli-usage.md)。
 
@@ -102,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-to
 
 ## 支持的客户端
 
-扫描目录里有 57 个客户端，装过并写过会话就会被统计。文档页的列表由该目录生成。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
+站点目录共支持 60 个客户端（本仓 CLI 直接扫描 58 个，并注册 `artex` 与 `factory-cloud` 以兼容上游 CLI 提交），装过并写过会话就会被统计。文档页的列表由该目录生成。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
 
 <details>
 <summary>各客户端的数据存放位置</summary>
@@ -134,7 +162,8 @@ curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-to
 | Kiro | `~/.kiro/sessions/cli/`、`~/.local/share/kiro-cli/data.sqlite3` |
 | [Warp](https://www.warp.dev/) / Oz | `tokens warp sync` → `~/.config/tokens/warp-cache/usage.json` |
 | [Trae](https://www.trae.ai/) | `tokens trae sync` → `~/.config/tokens/trae-cache/sessions/`（国际版账号用量 API）。Trae / Trae CN 桌面应用把聊天放在加密的 `ModularData/ai-agent/database.db`，不写可读的 token 计数 |
-| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) 2.0 | `~/.trae/cli/sessions/` 与 `~/.trae/cli/archived_sessions/`（可用 `TRAE_HOME` / `TRAECLI_HOME` 覆盖） |
+| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) | `~/.trae/cli/sessions/` 与 `~/.trae/cli/archived_sessions/`（2.0，可用 `TRAE_HOME` / `TRAECLI_HOME` 覆盖）；旧版 v1（CoCo）位于用户缓存目录下的 `coco/sessions/<uuid>/traces.jsonl` |
+| [Devin Cloud](https://devin.ai/) | `tokens devin-cloud sync` → `~/.config/tokens/devin-cloud-cache/usage*.json`（显式 opt-in，默认不随 `submit` 上报） |
 | [Antigravity](https://antigravity.google/) | `~/.gemini/antigravity/conversations/*.db`、`~/.gemini/antigravity-insiders/conversations/*.db`（当前版本）；旧版本经 `tokens antigravity sync` → `~/.config/tokens/antigravity-cache/sessions/` |
 | [OpenClaw](https://openclaw.ai/) | `~/.openclaw/agents/` |
 | [Codebuff](https://codebuff.com/) | `~/.config/manicode/` |
@@ -171,7 +200,7 @@ Amp 导出仅包含主代理请求，不含子代理（`Task`）请求，也不�
 ## 仓库结构
 
 ```text
-cli/                 Rust workspace——tokens CLI（命令集跟随上游，版本线 1.0.x）
+cli/                 Rust workspace——tokens CLI（命令集跟随上游，版本线 1.x）
 web/                 Next.js 应用——排行榜、团队榜、认证、个人主页、embed
 packages/            npm 分发包（CLI 主包 + 各平台二进制）
 docs/deploy/         自托管部署（清单、Docker 资产、CLI 手册）

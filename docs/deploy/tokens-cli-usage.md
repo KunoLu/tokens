@@ -92,7 +92,7 @@ TOKENS_API_URL=https://<线上域名> tokens submit
 
 - `tokens` 的每条命令都读 `TOKENS_API_URL`；嫌每次敲前缀，当前 shell 里 `export TOKENS_API_URL=https://<线上域名>` 一次，或直接跑第 3 章的预安装脚本（它会把 alias 写进 shell 配置，长期生效）。
 - tokens.ci 的历史用量和 token 不会迁过来；本站是独立新库，重新注册、重新登录。
-- Linux 用官方 `install.sh` 安装时默认会起一个常驻自动上报服务（`tokens.service`），它**不读** shell alias，会一直报上游。要么安装时 `TOKENS_NO_SERVICE=1`，要么往 `~/.config/systemd/user/tokens.service` 的 `[Service]` 段加 `Environment=TOKENS_API_URL=https://<线上域名>` 后 `systemctl --user daemon-reload && systemctl --user restart tokens`。macOS 的 `brew services start tokens` 同理。
+- Linux 用官方 `install.sh` 安装时默认会起一个常驻自动上报服务（`tokens.service`），它**不读** shell alias，会一直报上游。要么安装时 `TOKENS_NO_SERVICE=1`，要么往 `~/.config/systemd/user/tokens.service` 的 `[Service]` 段加 `Environment=TOKENS_API_URL=https://<线上域名>` 后 `systemctl --user daemon-reload && systemctl --user restart tokens`。macOS 上通过 Homebrew 启动常驻后台服务同理。
 
 ---
 
@@ -102,7 +102,7 @@ TOKENS_API_URL=https://<线上域名> tokens submit
 
 **脚本做三件事：**
 
-1. **检测 / 安装 tokens CLI**：已装就跳过；没装按平台装（macOS 走 brew，Linux 走官方 `install.sh` 但带 `TOKENS_NO_SERVICE=1` 不起常驻服务，Windows 走 `npm i -g tokens-cli`）。Linux/macOS 上若检测到已有的常驻上报服务（`tokens.service` / `brew services` 的 tokens），会停掉它——常驻服务不读 shell alias，不停就会一直报上游。
+1. **检测 / 安装 tokens CLI**：已装就跳过；没装按平台装（macOS 走 brew，Linux 走官方 `install.sh` 但带 `TOKENS_NO_SERVICE=1` 不起常驻服务，Windows 走 `npm i -g tokens-cli`）。Linux/macOS 上若检测到已有的常驻上报服务（`tokens.service` 或 Homebrew 的常驻后台服务），会停掉它——常驻服务不读 shell alias，不停就会一直报上游。
 2. **`tokens logout`**：无论当前登录的是上游还是别的站，直接清掉，后续统一重新登录。
 3. **写入全局 alias / function**：覆盖默认 `tokens` 命令，让它永远带上 `TOKENS_API_URL=https://<线上域名>`。macOS/Linux 写进 `~/.zshrc` 或 `~/.bashrc`；Windows 写进 PowerShell `$PROFILE`（PowerShell 的 alias 不能带环境变量，所以用的是 function）。
 
@@ -114,10 +114,10 @@ TOKENS_API_URL=https://<线上域名> tokens submit
 
 ```bash
 # macOS / Linux（钉住 commit，不跟随分支漂移）
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.sh | bash -s -- https://<线上域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<线上域名>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.ps1) } -Site https://<线上域名>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.ps1) } -Site https://<线上域名>"
 ```
 
 脚本 URL 指向不可变 ref（tag 或钉版 commit，永不跟随分支）。发版时 `scripts/set-version.sh <version>` 会先把 `web/src/lib/scriptsRef.ts` 的 `PINNED_SCRIPTS_REF` 推进为即将创建的 `v<version>`，并同步替换本手册与 README 的旧 ref——顺序固定为 set-version → commit → tag → deploy。不做 tag 扫描：历史 tag（v27.0.0/v27.0.1）不含 pre-install 脚本，扫到就是 404。部署侧紧急覆盖可用 `TOKENS_SCRIPTS_REF` env（只接受 `vX.Y.Z[-prerelease]` 或 40 位 SHA，非法值回退钉版）。脚本也会被站点 build 复制到 `https://<线上域名>/pre-install-tokens.sh` 作为备选下载路径。
@@ -153,3 +153,49 @@ iex "& { $(irm https://<线上域名>/register-tokens-submit-task.ps1) } -Site h
 ```
 
 两个脚本都只配置常驻提交与站点指向：不登录、不 logout，凭据直接复用。Linux 上 `tokens serve` 与常驻服务二选一，别同时跑。卸载：Linux `systemctl --user disable --now tokens`；Windows 重跑脚本加 `-Remove`。
+
+---
+
+## 4. 升级 CLI（自托管站点）
+
+按平台执行对应升级命令即可保留已有的本站指向配置，无需重新登录：
+
+**macOS**
+
+```bash
+brew upgrade owo-network/brew/tokens
+```
+
+升级后**请勿启动或重启常驻后台服务**——常驻后台服务不会读取 shell alias 中的 `TOKENS_API_URL`，会导致用量误报到上游。如需持续上报，请在前台运行 `tokens serve`。
+
+**Linux**
+
+```bash
+curl -fsSL https://<线上域名>/install.sh | TOKENS_NO_SERVICE=1 sh
+```
+
+原有指向本站的 systemd drop-in 配置会保留。若此前已通过 `enable-tokens-service.sh` 启用了常驻服务，升级后执行：
+
+```bash
+systemctl --user restart tokens
+```
+
+**Windows**
+
+```powershell
+npm i -g tokens-cli@latest
+```
+
+原有的 PowerShell `$PROFILE` function 会自动生效，无需重跑 `pre-install-tokens.ps1`。
+
+**升级后刷新历史统计：**
+
+```bash
+tokens submit
+```
+
+常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项。若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，执行一次全量替换：
+
+```bash
+tokens submit --replace
+```

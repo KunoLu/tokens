@@ -95,7 +95,7 @@ TOKENS_API_URL=https://<production-domain> tokens submit
 
 - Every `tokens` command reads `TOKENS_API_URL`. Export it once in the current shell, or run the pre-install script in section 3. That script writes an alias into the shell config so it persists.
 - Usage history and tokens from tokens.ci are not migrated. This site is a new database. Register again and log in again.
-- The official Linux `install.sh` starts a resident auto-submit service (`tokens.service`) by default. That service **does not read** a shell alias and will keep submitting to upstream. Either install with `TOKENS_NO_SERVICE=1`, or add `Environment=TOKENS_API_URL=https://<production-domain>` under `[Service]` in `~/.config/systemd/user/tokens.service`, then `systemctl --user daemon-reload && systemctl --user restart tokens`. macOS `brew services start tokens` has the same problem.
+- The official Linux `install.sh` starts a resident auto-submit service (`tokens.service`) by default. That service **does not read** a shell alias and will keep submitting to upstream. Either install with `TOKENS_NO_SERVICE=1`, or add `Environment=TOKENS_API_URL=https://<production-domain>` under `[Service]` in `~/.config/systemd/user/tokens.service`, then `systemctl --user daemon-reload && systemctl --user restart tokens`. Starting a Homebrew resident background service on macOS has the same problem.
 
 ---
 
@@ -105,7 +105,7 @@ TOKENS_API_URL=https://<production-domain> tokens submit
 
 **The scripts do three things:**
 
-1. **Detect or install the tokens CLI.** Skip if it is installed. Otherwise install by platform: brew on macOS, official `install.sh` on Linux with `TOKENS_NO_SERVICE=1` so no resident service starts, and `npm i -g tokens-cli` on Windows. If a resident submit service is already present (`tokens.service`, or brew services' tokens), the script stops it. A resident service does not read a shell alias and would keep reporting to upstream.
+1. **Detect or install the tokens CLI.** Skip if it is installed. Otherwise install by platform: brew on macOS, official `install.sh` on Linux with `TOKENS_NO_SERVICE=1` so no resident service starts, and `npm i -g tokens-cli` on Windows. If a resident submit service is already present (`tokens.service`, or a Homebrew resident background service), the script stops it. A resident service does not read a shell alias and would keep reporting to upstream.
 2. **`tokens logout`.** Clears whatever is logged in, upstream or another site, so the next login is clean.
 3. **Write a global alias or function.** Wraps the `tokens` command so it always sets `TOKENS_API_URL=https://<production-domain>`. macOS/Linux writes `~/.zshrc` or `~/.bashrc`. Windows writes the PowerShell `$PROFILE`. PowerShell aliases cannot carry an environment variable, so this is a function.
 
@@ -117,10 +117,10 @@ Preview first: `--dry-run` (sh) or `-DryRun` (ps1) prints the install, logout, a
 
 ```bash
 # macOS / Linux (pinned ref, not a moving branch)
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.sh | bash -s -- https://<production-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<production-domain>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.0.7/pre-install-tokens.ps1) } -Site https://<production-domain>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.ps1) } -Site https://<production-domain>"
 ```
 
 The script URL points at an immutable ref (a tag or a pinned commit, never a branch). At release, `scripts/set-version.sh <version>` advances `PINNED_SCRIPTS_REF` in `web/src/lib/scriptsRef.ts` to the `v<version>` about to be created, and replaces the old ref in this manual and the READMEs. The order is fixed: set-version, commit, tag, deploy. It does not scan tags. Historical tags (`v27.0.0` / `v27.0.1`) do not contain the pre-install scripts, so a scan would 404. An emergency override is the `TOKENS_SCRIPTS_REF` env var. It accepts only `vX.Y.Z[-prerelease]` or a 40-character SHA; an invalid value falls back to the pin. The site build also copies the script to `https://<production-domain>/pre-install-tokens.sh` as an alternate download.
@@ -156,3 +156,49 @@ iex "& { $(irm https://<production-domain>/register-tokens-submit-task.ps1) } -S
 ```
 
 Both scripts only configure resident submit and the site URL. They do not log in or log out. Existing credentials are reused. On Linux, do not run `tokens serve` and the resident service together. Uninstall: Linux `systemctl --user disable --now tokens`; Windows, rerun the script with `-Remove`.
+
+---
+
+## 4. Upgrading the CLI (self-hosted site)
+
+Upgrade per platform to keep your existing self-hosted site configuration intact without signing in again:
+
+**macOS**
+
+```bash
+brew upgrade owo-network/brew/tokens
+```
+
+**Do not start or restart a resident background service** after upgrading — a background service bypasses `TOKENS_API_URL` in your shell alias and submits usage upstream. Run `tokens serve` in the foreground when you want continuous submission.
+
+**Linux**
+
+```bash
+curl -fsSL https://<production-domain>/install.sh | TOKENS_NO_SERVICE=1 sh
+```
+
+Your existing systemd drop-in pointing to this site is preserved. If you previously enabled the resident service with `enable-tokens-service.sh`, restart it after upgrading:
+
+```bash
+systemctl --user restart tokens
+```
+
+**Windows**
+
+```powershell
+npm i -g tokens-cli@latest
+```
+
+Your existing PowerShell `$PROFILE` function continues to apply automatically — no need to rerun `pre-install-tokens.ps1`.
+
+**Refreshing historical counts after upgrading:**
+
+```bash
+tokens submit
+```
+
+Running `tokens submit` automatically supersedes corrected Antigravity, OpenCode, and Codex history. If you were affected by WorkBuddy duplicate-session inflation or OpenCode full-day zeroing, run a full replacement once:
+
+```bash
+tokens submit --replace
+```
