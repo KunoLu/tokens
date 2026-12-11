@@ -4,7 +4,7 @@ id: 20261212-v110-pr3-sources-crossplat-308
 workflow_mode: default
 mode_source: default
 mode_note: 按用户确认的 v1.1.0 PRD 执行 PR 3，单 PR；严禁 B 方案 done 收尾、严禁合并/推送 main、严禁修改 ai/tasks/index.md、严禁改动版本号 1.0.7。
-status: "checking"
+status: "done"
 branch: sync/v1.1.0-pr3-sources-crossplat-308
 sync_scope:
   - "ai/tasks"
@@ -12,8 +12,8 @@ sync_scope:
   - "packages/cli"
   - "web"
 created_at: "2026-12-12T00:09:27+08:00"
-updated_at: "2026-12-12T00:37:31+08:00"
-completed_at: null
+updated_at: "2026-12-12T00:57:53+08:00"
+completed_at: "2026-12-12T00:57:53+08:00"
 ---
 # PR 3：安全数据源 + 跨平台 CLI 修复 + API 308 重定向（v1.1.0）
 
@@ -101,3 +101,4 @@ completed_at: null
 | 2026-12-12T00:19:46+08:00 | in-progress | in-progress | agy：完成 PR 3 全部 5 项上游合入、本地红线适配与 CLI/Web 全量本地验证 | clippy 0 警告；cargo test 2,639 passed / 0 failed / 5 ignored（import encoding 2/2、parser_version 23/23 含 Codex=22 与 TraeCli=26、trae_cli 19/19、devin_cloud 3/3、tokens-cli devin_cloud 6/6）；release 输出 tokens 1.0.7；rustdoc 0 断链；packages/cli tsc 0 错误；web lint/typecheck/bun test (192 pass, canonicalUrl 3/3)/test:node (2 pass)/offline build (43/43) 全绿；静态红线 rg 0 命中 |
 | 2026-12-12T00:19:46+08:00 | in-progress | checking | agy：全量本地验证与 Mode C 文件证据齐备，推进至 checking 并提交推送创建 PR | scope=[ai/tasks, cli, packages/cli, web]；24 文件相对 main 变更已核验（23 文件真实 SHA-256 + task.md 自排除）；零越界（Cargo.toml/Cargo.lock/README/middleware.ts/index.md/版本号 1.0.7 全未改动），待独立会话审查与 CI 检查 |
 | 2026-12-12T00:37:31+08:00 | checking | checking | agy：修复 `/ponytail-review` R1 Must fix #1（`devin-cloud` 热缓存跳过凭据指纹校验），新增热缓存回归测试并完成全量重测 | 在 `cli/tokens-core/src/lib.rs` 调用 `load_or_parse_source` 前增加 `sessions::devin_cloud::usage_cache_is_eligible(path)` 过滤（确认 `parse_all_messages_streaming` 为唯一读取入口无遗漏）；`cli/tokens-core/tests/devin_cloud.rs` 新增 `devin_cloud_warm_persistent_cache_respects_credential_scope_changes`（先复现失败后转绿，覆盖切换 API key、增加 `--user` 过滤、切换 `DEVIN_API_KEY` 与恢复原凭据）；全量重测通过：clippy 0 警告、cargo test 19 套件 2,640 passed / 0 failed / 5 ignored（import encoding 2/2、parser_version 23/23 含 Codex=22/TraeCli=26、trae_cli 19/19、devin_cloud 4/4、tokens-cli devin_cloud 6/6）、release 输出 tokens 1.0.7、rustdoc 0 断链、packages/cli tsc 0 错误、web lint/typecheck/bun test (192 pass)/test:node (2 pass)/offline build (43/43) 全绿、rg 红线 0 命中；23 个非自引用文件字节数与 SHA-256 100% 重算核验一致 |
+| 2026-12-12T00:57:53+08:00 | checking | done | agy：PR #39（PR 3）B 方案单文件收尾，审查与验证通过后关闭任务 | 父提交 `ee18a595f3b6db65b780114dea713620829e6c9b` 已通过 `/ponytail-review` 第 2 轮（`Looks good. Ship.` / `Verdict: Ship.`，0 必改 / 0 应改 / 0 建议；第 1 轮发现的 Devin Cloud 热缓存凭据校验绕过已修复并补齐回归测试）；GitHub Actions CI run `48827908523`（https://github.com/KunoLu/tokens/actions/runs/48827908523）：`CI / Web`（`1m01s`）、`CI / Linux`（`3m01s`）、`CI / Windows`（`5m39s`）与 Vercel / Vercel Preview Comments 全部绿灯；`CI / macOS`（Job `150134087306`）排队 `15m00s`（北京时间 `00:42:07`–`00:57:07`）未获托管机分配被平台取消（`runner_id: 0`、`steps: []`，零代码失败）；按用户于 2026-12-11 明确授权的选项 C（适用于 v1.1.0 PR 2–PR 5）以本机 macOS arm64 全量实测（CLI `clippy -D warnings` 0 警告、`cargo test` 2,640 passed / 0 failed / 5 ignored、`import` 编码 2/2、`parser_version` 23/23 含 `Codex=22`/`TraeCli=26`、`trae_cli` 19/19、`devin_cloud` 4/4、`tokens-cli devin_cloud` 6/6、`cargo build --release` 输出 `tokens 1.0.7`、`cargo doc -D rustdoc::broken-intra-doc-links` 0 错误、`packages/cli` `tsc --noEmit` 0 错误；Web `lint` / `typecheck` / `bun test` 192 pass / `test:node` 2 pass / `env -u DATABASE_URL bun run build` 43/43 静态页全绿；静态红线 `rg` 0 命中）替代托管 `CI / macOS` 排队取消 |
