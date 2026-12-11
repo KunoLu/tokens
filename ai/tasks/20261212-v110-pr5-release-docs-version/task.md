@@ -4,7 +4,7 @@ id: 20261212-v110-pr5-release-docs-version
 workflow_mode: default
 mode_source: default
 mode_note: 按用户确认的 v1.1.0 PRD 执行 PR 5（自托管双语 CLI 升级指引 + 统一升版 1.1.0 + 双语 Changelog 与 Release Notes 草稿）；严禁合并 PR、严禁打 v1.1.0 tag、严禁推送 main、严禁改动 agent-dotfiles、严禁改动 ai/tasks/index.md、严禁改动历史 v1.0.5 及更早版本发布说明、严禁推进 task.md 到 done。
-status: "checking"
+status: "done"
 branch: sync/v1.1.0-pr5-release-docs-version
 sync_scope:
   - "ai/tasks"
@@ -17,8 +17,8 @@ sync_scope:
   - "README.md"
   - "README_zh.md"
 created_at: "2026-12-12T02:24:34+08:00"
-updated_at: "2026-12-12T02:34:38+08:00"
-completed_at: null
+updated_at: "2026-12-12T02:49:27+08:00"
+completed_at: "2026-12-12T02:49:27+08:00"
 ---
 # PR 5：自托管双语 CLI 升级指引 + 统一升版 `1.1.0` + 双语 Changelog 与 Release Notes 草稿
 
@@ -111,3 +111,4 @@ completed_at: null
 | 2026-12-12T02:24:34+08:00 | planned | in-progress | agy：开始 PR 5（自托管双语 CLI 升级指引 + 统一升版 1.1.0 + 双语 Changelog 与 Release Notes 草稿） | 基线 main@93a87a5bbb8169c317cd1e58936d5a73c0020aaf；已切出分支 sync/v1.1.0-pr5-release-docs-version；按已确认 v1.1.0 PRD 与用户规范执行 |
 | 2026-12-12T02:34:38+08:00 | in-progress | in-progress | agy：完成自托管双语 CLI 升级指引、`scripts/set-version.sh 1.1.0`、双语 Changelog、仓外 Release Notes 草稿与全量本地验证 | 静态红线全部 0 命中；`clippy -D warnings` 0 warnings、`cargo test` 2,640 pass / 0 fail / 5 ignored、`cargo doc` 0 broken links、release `tokens --version` = `tokens 1.1.0`、`packages/cli` `tsc --noEmit` 0 errors；Web `lint` 0 errors、`typecheck` 0 errors、`bun test` 与 `--randomize` 均 207 pass / 0 fail（6,208 expect）、`test:node` 2/2、`env -u DATABASE_URL bun run build` 45/45 静态页通过；Playwright（系统 Chrome）实跑 `t9-acceptance.spec.ts -g "Docs" --repeat-each=3` 6/6 passed + `/docs`/`/zh-CN/docs`/`/ja/docs` 实测 HTML 全通过；仓外 Release Notes 草稿已写入 `/Users/lusonglin/OpenBot/Shared/tokens-v1.1.0-release-notes.md`（12,139B） |
 | 2026-12-12T02:34:38+08:00 | in-progress | checking | agy：全量验证与 Mode C 文件证据齐备，推进至 checking，准备提交推送分支并创建 PR | scope=[ai/tasks, cli, docs/deploy, packages, web, CHANGELOG.md, CHANGELOG.zh.md, README.md, README_zh.md]；23 文件相对 main 变更已核验（22 文件真实 SHA-256 + task.md 自排除）；零无关文件、零临时文件、未改 ai/tasks/index.md、未改历史 v1.0.7 及更早发布说明、未改 agent-dotfiles、未打 tag、未合并 |
+| 2026-12-12T02:49:27+08:00 | checking | done | agy：PR #41（PR 5）B 方案单文件收尾，审查与云端 CI 全绿后关闭任务 | PR #41（https://github.com/KunoLu/tokens/pull/41）；父提交完整 40 位 SHA `6096f876447ac08fe29217e603c99969e4bad470` 已通过独立只读 `/ponytail-review` R1（`Verdict: Ship.`，0 Must fix / 0 Should fix，1 条 PR 5 范围外 Nice to have）；父提交云端 CI Run `48849338359` 全部绿灯：CI / Web（`150210242951`，`1m3s`）、CI / Linux（`150210243633`，`3m20s`）、CI / macOS（`150210243480`，`5m52s`）、CI / Windows（`150210244048`，`7m47s`）以及 Vercel / Vercel Preview Comments 全部 `success` |
