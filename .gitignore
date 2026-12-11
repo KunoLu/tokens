@@ -84,7 +84,6 @@ venv/
 #（有意不同于上游 Trellis 默认会 stage workspace 内容，见 README）
 .trellis/*
 # `.trellis/*` 已覆盖 .trellis 下所有直接子项（含 workspace），不要再逐项重复列出
-
 !.trellis/agents/
 !.trellis/agents/**
 
@@ -96,7 +95,6 @@ venv/
 !.trellis/config.yaml
 !.trellis/scripts/
 !.trellis/scripts/**
-
 
 !.trellis/tasks/
 !.trellis/tasks/*/
@@ -113,6 +111,7 @@ venv/
 .impeccable/live/sessions/
 .impeccable/live/annotations/
 .impeccable/critique/
+.impeccable/config.local.json
 
 # ---------- GitNexus ----------
 .gitnexus/
@@ -146,19 +145,16 @@ tests/e2e/**/*.trace.zip
 
 # ---------- AI Tools ----------
 .worktrees/
-
 /docs/handoffs
-/graft
-/.graft
-/.sbtd
 
 # ---------- SBTD ----------
 # Shared task documents stay trackable; task reports stay local at every depth.
 /ai/tasks/**/reports
-
-.impeccable/config.local.json
+/.sbtd
 
 # ---------- Graft ----------
+/graft
+/.graft
 
 # Onboard backup-then-overwrite: AGENTS.md.YYYY-MM-DD-N beside the live file
 /AGENTS.md.*

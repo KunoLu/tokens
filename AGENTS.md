@@ -46,7 +46,7 @@ Git收尾采用B方案：CLEAN后另作只改该task的commit，仅允许frontma
 - handoff：仅真实暂停／上下文切换／续接需要时写受保护的`docs/handoffs/{YYYY_mm_dd}-{task-key}.md`；task-key安全编码完整task ID，同任务当天更新同一文件，仅信息变化才写，不因跨天或3/5次计数触发。快照保留task路径／模式及拒绝决定、branch／完整HEAD或unknown、时间、目标、进度、文件、实际命令／结果、未决项、下一步、不要重复事项和脱敏／退出状态，不覆盖task。用户“本任务不要自动交接”或“本会话关闭自动交接”分别设置退出；“本任务恢复自动交接”或“本会话恢复自动交接”等明确请求只解除对应范围，会话退出优先，续接保留退出状态，手动请求不自动清除退出。只读仅对话。只主动提示7天内分支匹配的未完成交接，不扫描其他项目；更旧任务仍可手动选择，不承诺无host支持的自动恢复。
 - BDD：沿用项目路径／语言，默认中文场景+英文关键词；本配置源仓库的no-.feature例外不复制到业务项目。按模式/风险及明确交付使用方法，既有项目强制规范仍有效。
 - 测试与报告：沿用项目命令和project-validation；CLI是真实回归执行器，MCP诊断不冒充CI。正式命名报告和同stem中文汇总必须保留，runner current目录不是归档；mock/旧SHA/dirty local不冒充当前full-stack。具体路径与状态词表按实际适用Skill，不为无关工具输出整表。
-- Graft只作可降级结构证据；受管CLI/MCP/hook须持续`DO_NOT_TRACK=1`，禁`--deep`、`blast --name`、LLM/cloud和代码／查询上传；继承环境或配置可能启用provider/cloud时阻断接入，不静默断开用户其他用途。无法证明这些保护或只读副作用时用源码/LSP/contract，不冒险调用。不对共父目录联邦，不用空图/exit0证明无影响。原始graph/blast含源码、diff或作者信息，不上传PR／公网／知识库，报告优先`--no-owners`及最小脱敏摘要。相关时报告used/skipped/blocked/not-available及实际CLI/MCP、授权根、版本、覆盖限制；结论仍回到源码核对。
+- 结构证据优先实际源码、LSP 与 contract；可用时用 ast-grep 或 rg。空结果或 exit 0 不证明无影响。只读已授权单仓根，不对共父目录联邦，不启用 LLM/cloud。有遥测开关的受管工具须启用 DNT；无法关闭外传时改用本地工具。原始检索输出含源码、diff 或作者信息时不上传 PR／公网／知识库，报告只用最小脱敏摘要。
 - UI语境使用已有design system，ui-ux-pro-max初稿、可用impeccable塑形/polish、shadcn处理已用组件；上下文默认docs/PRODUCT.md与docs/DESIGN.md。React Bits仅明确需要时按已确认tier／registry／许可执行，不打印key、不把全局Skill复制进项目。
 
 ## 身份、输出和交付
@@ -60,15 +60,3 @@ Git收尾采用B方案：CLEAN后另作只改该task的commit，仅允许frontma
 没有全局输出协议时不猜测caveman自动状态机；手动样式按可用Skill和用户选择，不影响执行模式。normal mode只退出输出样式。最终交付完整列出结论、文件、验证、跳过及原因、风险／恢复限制；账号、密钥、PII、生产数据不进入任务／报告。
 
 一项职责一个writer，一个环境一个controller。原生独立review不等于启动持久协作runtime。旧目录／旧工具只作为显式迁移输入，不因其存在自动初始化或接回旧运行路由。
-
-<!-- graft:start -->
-## Graft structural evidence (managed)
-
-This project is wired to the pinned local Graft CLI (@nanonets/graft@0.28.0) by the SBTD onboard CLI, the only writer of this fence, host MCP entries, and Codex hook entries. The managed launcher proves the selected graph before forwarding each MCP request; native post-launch refresh remains disabled.
-
-- Use the enabled global managed launcher (`sbtd_graft_entry.py`) in the active host configuration. Its normal name is `sbtd-graft`; it has no fixed cwd/root argument and selects the nearest initialized Git repository/worktree from the MCP process's actual startup cwd. Confirm this connection's project before relying on its results. Project-only setup prepares the graph, not host registration; if the global connection is unavailable, use source/LSP evidence. Never spawn upstream `graft`/`npx` servers or hook shims directly. The launcher revalidates graph data before every request.
-- Each connection locks one repository root for its entire lifetime. Shell cwd changes do not retarget it; start a new host connection for another project. HOME, missing project context, missing/old graph state and uninitialized nested repositories fail closed, never borrowing a demo, parent or sibling graph. A real external Git executable must be available on an absolute PATH entry; project-local and relative PATH entries cannot provide the root proof.
-- If the managed launcher fails its guard (fixed stderr message, exit 2), stop using Graft here and ask the user for an explicit wiring re-init through the onboard CLI. Never repair, bypass or replace the guard, never run upstream `graft init`/`mcp`/hook shims, and never hand-edit MCP/hook configuration as a workaround.
-- Always prohibited: telemetry, `--deep`, `blast --name` or any other LLM symbol naming, brain/trail connect, signup, pull or other cloud activation, automatic LLM enrichment, and publishing graphs, blasts, code or query output to PRs, public viewers or knowledge services. Do not set, print or persist `GRAFT_API_KEY` or other provider keys; managed children start with Python startup environment isolation (`-E -s`), run with `DO_NOT_TRACK=1`, and use a scrubbed LLM/cloud environment.
-- Graft output is downgradable structural evidence, never proof: an empty result or exit 0 does not prove no impact, and conclusions still need source/LSP confirmation. If the graph is missing, stale or blocked, continue with source reading and report Graft as skipped/blocked. Hooks are a separate persisted opt-in; absent hooks are not a failure and must not be fabricated.
-<!-- graft:end -->
