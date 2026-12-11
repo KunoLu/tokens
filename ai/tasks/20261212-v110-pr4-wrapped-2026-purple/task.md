@@ -4,14 +4,14 @@ id: 20261212-v110-pr4-wrapped-2026-purple
 workflow_mode: default
 mode_source: default
 mode_note: 按用户确认的 v1.1.0 PRD 执行 PR 4，单 PR；严禁 B 方案 done 收尾、严禁合并/推送 main、严禁修改 ai/tasks/index.md、cli/、packages/cli/、版本号 1.0.7 与 PR 5 文档/Changelog。
-status: "checking"
+status: "done"
 branch: sync/v1.1.0-pr4-wrapped-2026-purple
 sync_scope:
   - "ai/tasks"
   - "web"
 created_at: "2026-12-12T01:10:45+08:00"
-updated_at: "2026-12-12T01:48:04+08:00"
-completed_at: null
+updated_at: "2026-12-12T02:07:41+08:00"
+completed_at: "2026-12-12T02:07:41+08:00"
 ---
 # PR 4：紫色版 2026 年度回顾专项（v1.1.0）
 
@@ -118,3 +118,4 @@ completed_at: null
 | 2026-12-12T01:23:29+08:00 | in-progress | in-progress | agy：完成 `#163 + #166 + #167` 合体移植、4 项本仓红线定制、双主题 OG PNG 实测渲染与全量验证 | 静态红线 4 项扫描全部 0 命中；双主题 OG PNG 实测导出 1200x630（dark 136336B / light 89673B，含紫标/紫热力阶/`tokens.camp` 水印）；web lint 0 errors、typecheck 0 errors、bun test 205 pass / 0 fail（25 文件，含 compute 5/5、cache 硬失效 6/6、i18n coverage 4/4、middleware 25/25）、test:node 2 pass / 0 fail、offline build 45/45 静态页通过 |
 | 2026-12-12T01:23:29+08:00 | in-progress | checking | agy：全量验证、双主题 OG 实证与 Mode C 文件证据齐备，推进至 checking 并提交推送分支 | scope=[ai/tasks, web]；39 文件相对 main 变更已核验（38 文件真实 SHA-256 + task.md 自排除）；零越界（cli/、packages/cli/、ai/tasks/index.md、版本号 1.0.7、DB 迁移、PR 5 文档均未改动），待外层创建 PR、独立审查与 CI 检查 |
 | 2026-12-12T01:48:04+08:00 | checking | checking | agy：一次性完成 R1 `/ponytail-review` 全部 7 项修复（3 Must fix + 3 Should fix + 1 Nice to have）、重渲染双主题 OG PNG 与全量验证 | ① `cache.test.ts` 移除全局 `mock.module("@/lib/auth/session")` 并补 308 缓存单测；② `og/route.tsx` `WrappedCard` 补 `flexShrink: 0`、长昵称缩放（32/38/44）与 `flexWrap: "wrap"`，实测 33 字符昵称+长称号+4 图标零挤压重叠；③ `getWrappedData.ts` 私密 308 补 `PRIVATE_CACHE_CONTROL`；④ `generate-og-fonts.ts` + `fonts.generated.ts` 分片抓取全部 WOFF 块并补 `Noto Sans SC` 覆盖 `og.*`、`wrapped.personas.*.title`（三语）与 `万亿億兆`（149/149 必需字形 100% 覆盖、1068 总字形），离线实测 `zh-CN`/`ja` 零豆腐块；⑤ `WrappedStoryModal.tsx` 空格键跳过交互元素；⑥ `WrappedBanner.tsx` 改 `useSyncExternalStore` 消除 `new Date()` 水合差异；⑦ `PrivateWrappedOwnerView.tsx` 校验 `username` 防旧报告残留。全量验证：静态红线 4 项 0 命中，lint 0 errors，typecheck 0 errors，`bun test`、`bun test --randomize` 与 `--seed=219379302` 均 207 pass / 0 fail（25 文件，6194 expect），`test:node` 2/2，`build` 45/45 静态页通过；双主题 PNG 已重渲染（dark 136339B / light 89682B）；41 文件 Mode C 哈希已刷新（40 文件真实 SHA-256 + task.md 自排除），保持 checking |
+| 2026-12-12T02:07:41+08:00 | checking | done | agy：PR #40（PR 4）B 方案单文件收尾，审查与验证通过后关闭任务 | 父提交完整 40 位 SHA `0b4936861ff71dac0d5654b870d734f136ce4b6d` 已通过 `/ponytail-review` 第 2 轮（`Looks good. Ship.` / `Verdict: Ship.`，0 必改 / 0 应改 / 0 建议；第 1 轮全部 7 项意见已统一修复并经复审验证）；GitHub Actions CI run `48840756614`（https://github.com/KunoLu/tokens/actions/runs/48840756614）：`CI / Web`（`53s`）、`CI / Linux`（`3m23s`）、`CI / Windows`（`7m24s`）与 Vercel / Vercel Preview Comments 全部绿灯；`CI / macOS`（Job `150179749807`）排队 `15m00s`（北京时间 `01:50:50`–`02:05:50`）未获托管机分配被平台取消（`runner_id: 0`、`steps: []`，零代码失败）；按用户于 2026-12-11 明确授权的选项 C（适用于 v1.1.0 PR 2–PR 5）以本机 macOS arm64 全量 Web 实测（`bun run lint` 0 errors、`bun run typecheck` 0 errors、`bun test` 与 `bun test --randomize` / `--seed=219379302` 均 207 pass / 0 fail、`bun run test:node` 2/2、`env -u DATABASE_URL bun run build` 45/45 静态页、4 项静态红线扫描全 0 命中、零 `cli/`/`packages/cli/` 改动）及深浅双主题 1200×630 Wrapped OG PNG 实测渲染与视觉核验（`/Users/lusonglin/OpenBot/Shared/pr4-wrapped-og-dark.png` 与 `/Users/lusonglin/OpenBot/Shared/pr4-wrapped-og-light.png`）替代托管 `CI / macOS` 排队取消 |
