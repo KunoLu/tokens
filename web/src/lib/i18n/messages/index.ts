@@ -14,6 +14,7 @@ import authEn from "./auth/en";
 import teamsEn from "./teams/en";
 import teamboardEn from "./teamboard/en";
 import ogEn from "./og/en";
+import wrappedEn from "./wrapped/en";
 
 import commonZh from "./common/zh-CN";
 import navZh from "./nav/zh-CN";
@@ -29,6 +30,7 @@ import authZh from "./auth/zh-CN";
 import teamsZh from "./teams/zh-CN";
 import teamboardZh from "./teamboard/zh-CN";
 import ogZh from "./og/zh-CN";
+import wrappedZh from "./wrapped/zh-CN";
 
 import commonJa from "./common/ja";
 import navJa from "./nav/ja";
@@ -44,6 +46,7 @@ import authJa from "./auth/ja";
 import teamsJa from "./teams/ja";
 import teamboardJa from "./teamboard/ja";
 import ogJa from "./og/ja";
+import wrappedJa from "./wrapped/ja";
 
 /**
  * English is the source catalogue. Every other locale is typed as a deep
@@ -71,6 +74,7 @@ export type Messages = {
   teams: typeof teamsEn;
   teamboard: typeof teamboardEn;
   og: typeof ogEn;
+  wrapped: typeof wrappedEn;
 };
 
 export type DeepPartial<T> = {
@@ -92,6 +96,7 @@ const EN: Messages = {
   teams: teamsEn,
   teamboard: teamboardEn,
   og: ogEn,
+  wrapped: wrappedEn,
 };
 
 /**
@@ -116,6 +121,7 @@ const PARTIALS: Record<Locale, DeepPartial<Messages>> = {
     teams: teamsZh,
     teamboard: teamboardZh,
     og: ogZh,
+    wrapped: wrappedZh,
   },
   ja: {
     common: commonJa,
@@ -132,6 +138,7 @@ const PARTIALS: Record<Locale, DeepPartial<Messages>> = {
     teams: teamsJa,
     teamboard: teamboardJa,
     og: ogJa,
+    wrapped: wrappedJa,
   },
 };
 

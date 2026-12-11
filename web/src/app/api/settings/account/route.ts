@@ -8,6 +8,7 @@ import {
   normalizeUsernameCacheKey,
   revalidateUsernamePaths,
 } from "@/lib/db/usernameLookup";
+import { revalidateWrappedCache } from "@/lib/wrapped/cache";
 
 export async function DELETE(request: Request) {
   try {
@@ -55,6 +56,7 @@ export async function DELETE(request: Request) {
       revalidateTag(`embed-user:${usernameCacheKey}`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:tokens`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:cost`, "max");
+      revalidateWrappedCache(username);
 
       revalidatePath("/leaderboard");
       revalidatePath("/profile");

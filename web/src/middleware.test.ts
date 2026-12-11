@@ -153,4 +153,12 @@ describe("shared cache list", () => {
     const res = middleware(req("/teamboard"));
     expect(res.headers.get("cache-control")).toBeNull();
   });
+
+  test("2026 wrapped page carries dynamic daily-refresh Cache-Control across locales", () => {
+    for (const path of ["/u/someone/wrapped/2026", "/zh-CN/u/someone/wrapped/2026"]) {
+      const res = middleware(req(path));
+      const cc = res.headers.get("cache-control");
+      expect(cc).toMatch(/^public, max-age=0, s-maxage=\d+, stale-while-revalidate=3600$/);
+    }
+  });
 });
