@@ -1111,9 +1111,9 @@ pub struct DateRangeFlags {
     pub year: Option<String>,
 }
 
-/// Pure variant of [`build_client_filter`] for unit-testable resolution.
-/// `defaults` is the (already-validated) list of canonical filter ids that
-/// should apply when no CLI flag is present.
+/// Resolve the deduplicated client filter from CLI flags, falling back to
+/// `defaults` (an already-validated list of canonical filter ids) when no CLI
+/// flag is present.
 fn build_client_filter_with_defaults(
     flags: ClientFlags,
     defaults: &[String],

@@ -1081,18 +1081,6 @@ enum OmoTaskState {
     DefaultLayout,
 }
 
-/// Read OmO's `task` state-directory setting out of one `.omo` directory.
-///
-/// OmO loads `omo.jsonc` and falls back to `omo.json`
-/// (`omo-config-core/src/loader/paths.ts`), both JSONC, so comments and
-/// trailing commas have to survive the parse. A file that exists but cannot be
-/// parsed is treated as absent rather than as an override, since a syntax error
-/// should not silently redirect the scan.
-///
-/// A relative `state_dir` yields [`OmoTaskState::DefaultLayout`]: OmO resolves
-/// it against its own process cwd, which a later tokens run cannot
-/// reconstruct, so the default project layout is safer than guessing a base —
-/// but the declaring layer still wins over the one above it.
 fn parse_jsonc(contents: &str) -> Option<Value> {
     serde_json::from_str(contents)
         .ok()
@@ -1181,6 +1169,18 @@ fn strip_jsonc_syntax(contents: &str) -> String {
     out
 }
 
+/// Read OmO's `task` state-directory setting out of one `.omo` directory.
+///
+/// OmO loads `omo.jsonc` and falls back to `omo.json`
+/// (`omo-config-core/src/loader/paths.ts`), both JSONC, so comments and
+/// trailing commas have to survive the parse. A file that exists but cannot be
+/// parsed is treated as absent rather than as an override, since a syntax error
+/// should not silently redirect the scan.
+///
+/// A relative `state_dir` yields [`OmoTaskState::DefaultLayout`]: OmO resolves
+/// it against its own process cwd, which a later tokens run cannot
+/// reconstruct, so the default project layout is safer than guessing a base —
+/// but the declaring layer still wins over the one above it.
 fn omo_task_state(omo_dir: &Path) -> OmoTaskState {
     for filename in ["omo.jsonc", "omo.json"] {
         let Ok(contents) = std::fs::read_to_string(omo_dir.join(filename)) else {

@@ -69,14 +69,12 @@ pub(crate) fn strip_parenthesized_reasoning_tier(model_id: &str) -> Option<&str>
 
 /// Canonical model identity — the model id that leaves the machine.
 ///
-/// This applies `modelIdPrefixesToStrip` and structural normalization, but never
-/// the presentation-only `modelAliases`. Prefix removal is opt-in and affects
-/// uploaded identity. Devices submitting the same usage must use the same rules.
+/// This applies `modelIdPrefixesToStrip` and structural normalization. Prefix
+/// removal is opt-in and affects uploaded identity. Devices submitting the same
+/// usage must use the same rules.
 ///
 /// Every path that submits, uploads, exports as raw data, or persists a model id
-/// MUST use this, not [`normalize_model_for_grouping`]. A machine-local alias
-/// config must never rewrite the model identity persisted server-side, or usage
-/// history would fragment and fork across a user's devices.
+/// MUST use this so model identity stays consistent across a user's devices.
 pub fn canonical_model_id(model_id: &str) -> String {
     normalize_syntactic(model_id)
 }
@@ -85,11 +83,7 @@ pub fn canonical_model_id(model_id: &str) -> String {
 /// `(reasoning-tier)` suffix, strip a trailing `-YYYYMMDD` date, rewrite `.`→`-`
 /// inside claude version numbers, and fold an `anthropic/claude-…` prefix.
 ///
-/// This is the syntactic half of [`normalize_model_for_grouping`] /
-/// [`canonical_model_id`]. It is also used by [`model_alias::ModelAliasResolver`]
-/// to normalize configured alias keys and values into the same space, so a
-/// configured alias matches its model regardless of case, dated suffix, or
-/// `.`-vs-`-` spelling.
+/// Implements [`canonical_model_id`].
 pub(crate) fn normalize_syntactic(model_id: &str) -> String {
     let mut name = model_id.to_lowercase();
 
@@ -6285,6 +6279,150 @@ mod tests {
         );
     }
 
+    fn parse_local_unified_uncached_for_test(options: LocalParseOptions) -> Vec<UnifiedMessage> {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(super::parse_local_unified_messages_with_pricing_uncached(
+                options, None,
+            ))
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn test_local_unified_kimi_work_uses_kimi_code_parser() {
+        let source_home = tempfile::TempDir::new().unwrap();
+
+        let work_root = if cfg!(target_os = "macos") {
+            source_home
+                .path()
+                .join("Library")
+                .join("Application Support")
+        } else {
+            source_home.path().join("AppData").join("Roaming")
+        };
+        let wire = work_root
+            .join("kimi-desktop")
+            .join("daimon-share")
+            .join("daimon")
+            .join("runtime")
+            .join("kimi-code")
+            .join("home")
+            .join("sessions")
+            .join("wd_workspace_c107cac82a87")
+            .join("conv-4e171339d10b9954d0fc24da")
+            .join("agents")
+            .join("main")
+            .join("wire.jsonl");
+        std::fs::create_dir_all(wire.parent().unwrap()).unwrap();
+        std::fs::write(
+            &wire,
+            r#"{"type":"usage.record","model":"k2d6-agent","usage":{"inputOther":100,"output":10,"inputCacheRead":20,"inputCacheCreation":0},"usageScope":"turn","time":1780319377010}"#,
+        )
+        .unwrap();
+
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(source_home.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["kimi".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        });
+
+        assert_eq!(messages.len(), 1);
+        let message = &messages[0];
+        assert_eq!(message.client, "kimi");
+        assert_eq!(message.session_id, "conv-4e171339d10b9954d0fc24da");
+        assert_eq!(message.model_id, "k2d6-agent");
+        assert_eq!(message.tokens.input, 100);
+        assert_eq!(message.tokens.output, 10);
+        assert_eq!(message.tokens.cache_read, 20);
+    }
+
+    #[test]
+    fn test_local_unified_codebuff_freebuff_filters_stay_isolated() {
+        // Freebuff and Codebuff share the manicode scan bucket (parsers
+        // partition the same file set). A single-client filter must not pick
+        // up the other product's rows: codebuff-only must produce clean code
+        // rows and zero freebuff rows, and vice versa.
+        let source_home = tempfile::TempDir::new().unwrap();
+
+        let manicode = source_home.path().join(".config").join("manicode");
+        // An authoritative Codebuff chat: assistant message carries usage.
+        let codebuff_chat = manicode
+            .join("projects")
+            .join("proj")
+            .join("chats")
+            .join("2026-08-07T05-21-00.000Z");
+        std::fs::create_dir_all(&codebuff_chat).unwrap();
+        std::fs::write(
+            codebuff_chat.join("chat-messages.json"),
+            r#"[
+                { "variant": "user", "content": "hi", "timestamp": "2026-08-07T05:21:00.000Z" },
+                { "variant": "ai", "timestamp": "2026-08-07T05:22:00.000Z",
+                  "metadata": { "model": "claude-sonnet-4-20250514",
+                                "usage": { "inputTokens": 500, "outputTokens": 200 } } }
+            ]"#,
+        )
+        .unwrap();
+        // A Freebuff chat: marked by its `base2-free*` root agent id, with no
+        // authoritative usage — only estimated text.
+        let freebuff_chat = manicode
+            .join("projects")
+            .join("proj")
+            .join("chats")
+            .join("2026-08-07T13-00-00.000Z");
+        std::fs::create_dir_all(&freebuff_chat).unwrap();
+        std::fs::write(
+            freebuff_chat.join("chat-messages.json"),
+            r#"[
+                { "variant": "user", "content": "hello world", "timestamp": "2026-08-07T13:00:00.000Z" },
+                { "variant": "ai", "timestamp": "2026-08-07T13:01:00.000Z", "blocks": [ { "content": "Hello!" } ],
+                  "metadata": { "runState": { "sessionState": { "mainAgentState": {
+                      "agentType": "base2-free-deepseek-flash" } } } } }
+            ]"#,
+        )
+        .unwrap();
+
+        let options_for = |clients: Vec<String>| LocalParseOptions {
+            home_dir: Some(source_home.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(clients),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        };
+
+        // codebuff-only: authoritative Codebuff row, zero estimated Freebuff rows.
+        let codebuff_only =
+            parse_local_unified_uncached_for_test(options_for(vec!["codebuff".to_string()]));
+        assert_eq!(codebuff_only.len(), 1);
+        assert!(
+            codebuff_only.iter().all(|m| m.client == "codebuff"),
+            "all reported rows must be codebuff, got {:?}",
+            codebuff_only
+                .iter()
+                .map(|m| &m.client)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(codebuff_only[0].tokens.input, 500);
+        assert_eq!(codebuff_only[0].tokens.output, 200);
+
+        // freebuff-only -> estimated Freebuff rows, zero Codebuff rows.
+        let free_only =
+            parse_local_unified_uncached_for_test(options_for(vec!["freebuff".to_string()]));
+        assert_eq!(free_only.len(), 1);
+        assert!(
+            free_only.iter().all(|m| m.client == "freebuff"),
+            "all reported rows must be freebuff, got {:?}",
+            free_only.iter().map(|m| &m.client).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn test_parse_all_messages_includes_micode_and_fx() {
@@ -9300,6 +9438,78 @@ mod tests {
         }
     }
 
+    /// `/fork` copies the transcript into a new session file, so the same
+    /// assistant entry lands on disk twice. Exercise the unified pipeline end
+    /// to end so cross-file deduplication is verified through the caller, not
+    /// just in a unit test of the parser.
+    #[test]
+    fn test_local_unified_commandcode_counts_deduplicated_forked_history() {
+        let source_home = tempfile::TempDir::new().unwrap();
+
+        let projects_dir = client_scan_root(source_home.path(), ClientId::CommandCode);
+        std::fs::create_dir_all(projects_dir.join("proj")).unwrap();
+        let root_dir = projects_dir.parent().unwrap();
+        std::fs::write(
+            root_dir.join("config.json"),
+            r#"{"provider":"command-code","model":"model-x"}"#,
+        )
+        .unwrap();
+
+        // One assistant entry (`a1` at a fixed timestamp), written twice:
+        // once in the original session and once in the fork, where an
+        // extra user turn shifts its position in the file.
+        let assistant = concat!(
+            r#"{"type":"message","id":"a1","parentId":"PARENT","timestamp":"2026-08-31T00:00:05Z","#,
+            r#""message":{"role":"assistant","content":[{"type":"text","text":"answer"}]},"#,
+            r#""usage":{"inputTokens":100,"outputTokens":10,"cacheReadTokens":5,"cacheWriteTokens":0,"costUsd":0.001},"#,
+            r#""model":"model-x"}"#
+        );
+        let original = format!(
+            "{}\n{}\n{}\n",
+            r#"{"type":"session","version":3,"id":"orig-sess"}"#,
+            r#"{"type":"message","id":"u1","parentId":"","timestamp":"2026-08-31T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"prompt"}]}}"#,
+            assistant.replace("PARENT", "u1"),
+        );
+        let fork = format!(
+            "{}\n{}\n{}\n{}\n",
+            r#"{"type":"session","version":3,"id":"fork-sess"}"#,
+            r#"{"type":"message","id":"u1","parentId":"","timestamp":"2026-08-31T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"prompt"}]}}"#,
+            r#"{"type":"message","id":"u2","parentId":"u1","timestamp":"2026-08-31T00:00:02Z","message":{"role":"user","content":[{"type":"text","text":"extra turn"}]}}"#,
+            assistant.replace("PARENT", "u2"),
+        );
+        std::fs::write(projects_dir.join("proj").join("orig.jsonl"), original).unwrap();
+        std::fs::write(projects_dir.join("proj").join("fork.jsonl"), fork).unwrap();
+
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(source_home.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["commandcode".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        });
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "the forked copy of `a1` must not be counted a second time",
+        );
+        assert_eq!(messages[0].client, "commandcode");
+        assert_eq!(
+            messages.iter().map(|m| m.tokens.input).sum::<i64>(),
+            95,
+        );
+        assert_eq!(
+            messages.iter().map(|m| m.tokens.output).sum::<i64>(),
+            10,
+        );
+        assert_eq!(
+            messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(),
+            5,
+        );
+    }
+
     #[test]
     #[serial_test::serial]
     fn test_codex_cache_reparses_from_zero_when_incremental_prefix_is_stale() {
@@ -12297,6 +12507,285 @@ mod tests {
     }
 
     #[test]
+    fn test_local_unified_honors_devin_cli_extra_scan_paths() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let external_dir = temp_dir.path().join("imports/devin/profile");
+        std::fs::create_dir_all(&external_dir).unwrap();
+        let external_db = external_dir.join("sessions.db");
+        let conn = rusqlite::Connection::open(&external_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 working_directory TEXT NOT NULL,
+                 backend_type TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 title TEXT,
+                 agent_mode TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 last_activity_at INTEGER NOT NULL
+             );
+             CREATE TABLE message_nodes (
+                 row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL,
+                 node_id INTEGER NOT NULL,
+                 parent_node_id INTEGER,
+                 chat_message TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 metadata TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, working_directory, backend_type, model, agent_mode, created_at, last_activity_at) VALUES ('external-session', '/tmp/project', 'windsurf', 'gpt-5', 'accept-edits', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_nodes (session_id, node_id, chat_message, created_at) VALUES ('external-session', 1, ?1, 1700000000)",
+            [r#"{"role":"assistant","metadata":{"metrics":{"input_tokens":42,"output_tokens":7}}}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut extra_scan_paths = std::collections::BTreeMap::new();
+        extra_scan_paths.insert("devin-cli".to_string(), vec![external_dir]);
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["devin-cli".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings {
+                extra_scan_paths,
+                ..Default::default()
+            },
+        });
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "devin-cli");
+        assert_eq!(messages[0].session_id, "external-session");
+        assert_eq!(messages[0].tokens.input, 42);
+        assert_eq!(messages[0].tokens.output, 7);
+    }
+
+    #[test]
+    fn test_local_unified_devin_zero_cli_usage_does_not_suppress_desktop() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let db_path = temp_dir.path().join(".local/share/devin/cli/sessions.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 working_directory TEXT NOT NULL,
+                 backend_type TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 title TEXT,
+                 agent_mode TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 last_activity_at INTEGER NOT NULL
+             );
+             CREATE TABLE message_nodes (
+                 row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL,
+                 node_id INTEGER NOT NULL,
+                 parent_node_id INTEGER,
+                 chat_message TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 metadata TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, working_directory, backend_type, model, title, agent_mode, created_at, last_activity_at) VALUES ('cli-session', '/tmp/project', 'windsurf', 'gpt-5', 'Desktop task', 'accept-edits', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message_nodes (session_id, node_id, chat_message, created_at) VALUES ('cli-session', 1, ?1, 1700000000)",
+            [r#"{"role":"assistant","metadata":{"metrics":{"input_tokens":0,"output_tokens":0}}}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let desktop_dir = temp_dir
+            .path()
+            .join("Library/Application Support/Devin/User/acp-events");
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::write(
+            desktop_dir.join("desktop-file.ndjson"),
+            concat!(
+                r#"{"notification":{"sessionUpdate":"session_info_update","title":"Desktop task"}}"#,
+                "\n",
+                r#"{"notification":{"sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":100,"cognition.ai/outputTokens":20,"cognition.ai/cachedReadTokens":10}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["devin-cli".to_string(), "devin-desktop".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        });
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "devin-desktop");
+        assert_eq!(messages[0].session_id, "cli-session");
+        assert_eq!(messages[0].model_id, "gpt-5");
+        assert_eq!(messages[0].tokens.input, 90);
+        assert_eq!(messages[0].tokens.cache_read, 10);
+    }
+
+    #[test]
+    fn test_local_unified_devin_nonzero_cli_usage_dedups_desktop_row() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let db_path = temp_dir.path().join(".local/share/devin/cli/sessions.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 working_directory TEXT NOT NULL,
+                 backend_type TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 title TEXT,
+                 agent_mode TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 last_activity_at INTEGER NOT NULL
+             );
+             CREATE TABLE message_nodes (
+                 row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id TEXT NOT NULL,
+                 node_id INTEGER NOT NULL,
+                 parent_node_id INTEGER,
+                 chat_message TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 metadata TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, working_directory, backend_type, model, title, agent_mode, created_at, last_activity_at) VALUES ('cli-session', '/tmp/project', 'windsurf', 'gpt-5', 'Desktop task', 'accept-edits', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // Unlike the zero-usage regression test above, this CLI row carries
+        // real attributable usage, so it must NOT be filtered by
+        // `parse_devin_cli_sqlite`'s zero-metric guard. That means its
+        // session id lands in `devin_cli_session_ids`, which is exactly the
+        // condition needed to exercise the dedup filter against the matching
+        // Desktop NDJSON session.
+        conn.execute(
+            "INSERT INTO message_nodes (session_id, node_id, chat_message, created_at) VALUES ('cli-session', 1, ?1, 1700000000)",
+            [r#"{"role":"assistant","metadata":{"metrics":{"input_tokens":50,"output_tokens":25}}}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let desktop_dir = temp_dir
+            .path()
+            .join("Library/Application Support/Devin/User/acp-events");
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::write(
+            desktop_dir.join("desktop-file.ndjson"),
+            concat!(
+                r#"{"notification":{"sessionUpdate":"session_info_update","title":"Desktop task"}}"#,
+                "\n",
+                r#"{"notification":{"sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":100,"cognition.ai/outputTokens":20,"cognition.ai/cachedReadTokens":10}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["devin-cli".to_string(), "devin-desktop".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        });
+
+        // The Desktop row shares its resolved session id with the CLI row,
+        // so it must be deduped out of `messages` and attributed to devin-cli.
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "devin-cli");
+        assert_eq!(messages[0].session_id, "cli-session");
+        assert_eq!(messages[0].tokens.input, 50);
+        assert_eq!(messages[0].tokens.output, 25);
+    }
+
+    #[test]
+    fn test_local_unified_devin_desktop_uses_configured_cli_lookup_without_cli_usage() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let external_dir = temp_dir.path().join("imports/devin/profile");
+        std::fs::create_dir_all(&external_dir).unwrap();
+        let external_db = external_dir.join("sessions.db");
+        let conn = rusqlite::Connection::open(&external_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                 id TEXT PRIMARY KEY,
+                 title TEXT,
+                 model TEXT,
+                 working_directory TEXT
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, title, model, working_directory) VALUES ('external-session', 'External desktop task', 'claude-sonnet-4', '/tmp/external-project')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let desktop_dir = temp_dir
+            .path()
+            .join("Library/Application Support/Devin/User/acp-events");
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::write(
+            desktop_dir.join("desktop-file.ndjson"),
+            concat!(
+                r#"{"notification":{"sessionUpdate":"session_info_update","title":"External desktop task"}}"#,
+                "\n",
+                r#"{"notification":{"sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":100,"cognition.ai/outputTokens":20}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let mut extra_scan_paths = std::collections::BTreeMap::new();
+        extra_scan_paths.insert("devin-cli".to_string(), vec![external_dir]);
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["devin-desktop".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings {
+                extra_scan_paths,
+                ..Default::default()
+            },
+        });
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "devin-desktop");
+        assert_eq!(messages[0].session_id, "external-session");
+        assert_eq!(messages[0].model_id, "claude-sonnet-4");
+        assert_eq!(
+            messages[0].workspace_key.as_deref(),
+            Some("/tmp/external-project")
+        );
+    }
+
+    #[test]
     fn test_devin_desktop_lookup_cache_separates_database_snapshots() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let db_path = temp_dir.path().join("sessions.db");
@@ -12457,6 +12946,154 @@ mod tests {
             graph.contributions[0].clients[0].model_id,
             "gemini-3-flash-preview"
         );
+    }
+
+    fn create_zed_sqlite_db(db_path: &std::path::Path) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                summary TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                data_type TEXT NOT NULL,
+                data BLOB NOT NULL
+            );",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn insert_zed_thread(conn: &rusqlite::Connection, id: &str, model: &str) {
+        let payload = format!(
+            r#"{{
+                "version": "0.3.0",
+                "title": "Test thread",
+                "updated_at": "2026-05-01T12:30:00Z",
+                "request_token_usage": {{
+                    "turn-1": {{
+                        "input_tokens": 42,
+                        "output_tokens": 7,
+                        "cache_creation_input_tokens": 3,
+                        "cache_read_input_tokens": 5
+                    }}
+                }},
+                "model": {{
+                    "provider": "zed.dev",
+                    "model": "{model}"
+                }},
+                "imported": false
+            }}"#
+        );
+        conn.execute(
+            "INSERT INTO threads (id, summary, updated_at, data_type, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, "Test thread", "2026-05-01T12:30:00Z", "json", payload.as_bytes()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_local_unified_honors_scanner_extra_scan_paths_for_zed_threads_db() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let extra_threads_dir = temp_dir.path().join("custom-zed/threads");
+        std::fs::create_dir_all(&extra_threads_dir).unwrap();
+        let threads_db = extra_threads_dir.join("threads.db");
+        let conn = create_zed_sqlite_db(&threads_db);
+        insert_zed_thread(&conn, "zed-extra-thread", "claude-sonnet-4-5");
+        drop(conn);
+
+        let default_messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["zed".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings::default(),
+        });
+        assert!(default_messages.is_empty());
+
+        let mut extra_scan_paths = std::collections::BTreeMap::new();
+        extra_scan_paths.insert("zed".to_string(), vec![extra_threads_dir]);
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["zed".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings {
+                extra_scan_paths,
+                ..Default::default()
+            },
+        });
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "zed");
+        assert_eq!(messages[0].session_id, "zed-extra-thread");
+        assert_eq!(messages[0].model_id, "claude-sonnet-4-5");
+        assert_eq!(messages[0].tokens.input, 42);
+        assert_eq!(messages[0].tokens.output, 7);
+    }
+
+    #[test]
+    fn test_local_unified_dedups_zed_threads_across_default_and_extra_dbs() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+
+        // Place threads.db at the default platform path so the scanner finds it
+        // as `zed_db` AND we also pass it via extraScanPaths.
+        let default_threads_dir = temp_dir.path().join(".local/share/zed/threads");
+        std::fs::create_dir_all(&default_threads_dir).unwrap();
+        let default_db = default_threads_dir.join("threads.db");
+        let conn = create_zed_sqlite_db(&default_db);
+        insert_zed_thread(&conn, "shared-zed-thread", "claude-sonnet-4-5");
+        drop(conn);
+
+        // Point extraScanPaths.zed at the same directory — dedup should prevent
+        // the thread from appearing twice.
+        let mut extra_scan_paths = std::collections::BTreeMap::new();
+        extra_scan_paths.insert("zed".to_string(), vec![default_threads_dir]);
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["zed".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings {
+                extra_scan_paths,
+                ..Default::default()
+            },
+        });
+
+        // Should see exactly 1 message, not 2 (deduped by canonicalize).
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "zed");
+        assert_eq!(messages[0].session_id, "shared-zed-thread");
+    }
+
+    #[test]
+    fn test_local_unified_zed_extra_scan_paths_nonexistent_dir_is_silent() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+
+        let mut extra_scan_paths = std::collections::BTreeMap::new();
+        extra_scan_paths.insert(
+            "zed".to_string(),
+            vec![temp_dir.path().join("does/not/exist")],
+        );
+        let messages = parse_local_unified_uncached_for_test(LocalParseOptions {
+            home_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            use_env_roots: false,
+            clients: Some(vec!["zed".to_string()]),
+            since: None,
+            until: None,
+            year: None,
+            scanner_settings: scanner::ScannerSettings {
+                extra_scan_paths,
+                ..Default::default()
+            },
+        });
+
+        assert!(messages.is_empty());
     }
 
     #[test]
