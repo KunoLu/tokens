@@ -2244,7 +2244,7 @@ fn scan_all_clients_with_env_strategy_inner(
     let include_all = clients.is_empty();
     let include_synthetic = include_all || clients.iter().any(|s| s == "synthetic");
 
-    let enabled: HashSet<ClientId> = if include_all || include_synthetic {
+    let mut enabled: HashSet<ClientId> = if include_all || include_synthetic {
         ClientId::iter().collect()
     } else {
         clients
@@ -2263,6 +2263,14 @@ fn scan_all_clients_with_env_strategy_inner(
             })
             .collect()
     };
+
+    // OpenCode's `claude-agent` provider runs turns through Claude Code, which
+    // writes full-fidelity transcripts under `~/.claude/projects`. Scan Claude
+    // as a lookup input even on an opencode-only run so duplicate `claude_agent`
+    // rows still yield to the local Claude transcript (missuo/tokens#152).
+    if enabled.contains(&ClientId::OpenCode) {
+        enabled.insert(ClientId::Claude);
+    }
 
     // Desktop ACP filenames need Devin CLI database titles to recover their
     // session/model/workspace metadata. Treat configured CLI roots as lookup

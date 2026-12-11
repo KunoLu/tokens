@@ -45,6 +45,16 @@ const MAX_SUPPORTED_CODEX_PROVENANCE_SCHEMA_VERSION = 4;
 // corrected total replace days stored at revision 1, which the same-revision
 // regression guard would otherwise keep (missuo/tokens#109).
 const MAX_SUPPORTED_DEVIN_CLI_PROVENANCE_SCHEMA_VERSION = 2;
+// Antigravity revision 2: the conversation-database protobuf model enum is no
+// longer counted as input tokens, cache writes are extracted, and thinking /
+// response output are mapped to the correct buckets. The higher revision lets
+// corrected lower input totals replace rows stored at revision 1.
+const MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION = 2;
+// OpenCode revision 2: `claude-agent` rows whose underlying Claude Code
+// transcript exists locally yield to `claude` instead of being double-counted
+// under both clients (missuo/tokens#152). OpenCode retains its SQLite history,
+// so raising the revision lets corrected lower totals replace revision-1 rows.
+const MAX_SUPPORTED_OPENCODE_PROVENANCE_SCHEMA_VERSION = 2;
 const MAX_SUPPORTED_DEFAULT_PROVENANCE_SCHEMA_VERSION = 1;
 const MAX_SUPPORTED_PROVENANCE_SCHEMA_VERSION_BY_CLIENT: Readonly<Record<string, number>> = {
   codex: MAX_SUPPORTED_CODEX_PROVENANCE_SCHEMA_VERSION,
@@ -52,6 +62,9 @@ const MAX_SUPPORTED_PROVENANCE_SCHEMA_VERSION_BY_CLIENT: Readonly<Record<string,
   // Revision 2 dates usage by message, so a corrected start day can shrink.
   hermes: 2,
   amp: 2,
+  antigravity: MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
+  "antigravity-cli": MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
+  opencode: MAX_SUPPORTED_OPENCODE_PROVENANCE_SCHEMA_VERSION,
 };
 const MAX_SUPPORTED_ANY_PROVENANCE_SCHEMA_VERSION = Math.max(
   MAX_SUPPORTED_DEFAULT_PROVENANCE_SCHEMA_VERSION,

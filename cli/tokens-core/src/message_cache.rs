@@ -1219,12 +1219,13 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
     SharedParserFamily {
         // CodeBuddy and WorkBuddy parse their detailed JSONL transcripts
         // and extension logs through the shared `tencent_buddy` module.
-        // Neither carries independent invalidation history. (WorkBuddy's
-        // aggregate-DB fallback lives in `workbuddy.rs` itself; a change
-        // scoped to it belongs in a WorkBuddy offset, not the base.)
+        // WorkBuddy carries +1: v2 adds copy-aware dedup keys for copied
+        // provider calls. (WorkBuddy's aggregate-DB fallback lives in
+        // `workbuddy.rs` itself; a change scoped to it belongs in a WorkBuddy
+        // offset, not the base.)
         name: "tencent buddy",
         base: crate::sessions::tencent_buddy::TENCENT_BUDDY_PARSER_BASE_VERSION,
-        members: &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 0)],
+        members: &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 1)],
     },
     SharedParserFamily {
         // Codebuff and Freebuff read the same `chat-messages.json` shape;
@@ -1337,7 +1338,9 @@ fn parser_version(client: ClientId) -> u32 {
         // v19 preserves response and turn identity across late model attribution.
         // v20 uses cache-equivalent Windows path separators for anonymous rollouts.
         // v21 preserves child compactions settled against the inherited baseline.
-        ClientId::Codex => 21,
+        // v22 preserves startup `thread_settings_applied` speed on the first turn
+        // and adds `pending_turn_settings: bool` to `CodexParseState` (bincode layout change).
+        ClientId::Codex => 22,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -1553,6 +1556,13 @@ fn parser_version(client: ClientId) -> u32 {
         // v5 preserves exact ledger timing and caches blank IDs separately from display stems.
         // v6 dates metered messages from exact timing-only ledger events.
         ClientId::Amp => 6,
+        // v1->v2 for both Antigravity database clients: the shared protobuf
+        // usage decoder no longer counts the model enum as input, extracts
+        // cache writes, and maps thinking/response output to the right buckets.
+        // Byte-identical databases parse differently, so cached rows must be
+        // rebuilt.
+        ClientId::Antigravity => 2,
+        ClientId::AntigravityCli => 2,
         // The remaining clients parse their own formats and have never
         // shipped a parser-only change that leaves byte-identical input
         // parsing differently, so all of them are at version 1. Repeating
@@ -1575,13 +1585,11 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mux => 1,
         ClientId::Crush => 1,
         ClientId::Goose => 1,
-        ClientId::Antigravity => 1,
         ClientId::Zed => 1,
         ClientId::Trae => 1,
         ClientId::Warp => 1,
         ClientId::Gjc => 1,
         ClientId::CommandCode => 1,
-        ClientId::AntigravityCli => 1,
         ClientId::Augment => 1,
         ClientId::CherryStudio => 1,
         ClientId::Mcode => 1,
@@ -3953,7 +3961,7 @@ mod tests {
         // compaction usage, and v12->v13 decodes `.jsonl.zst` rollouts.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        assert_eq!(parser_version(ClientId::Codex), 21);
+        assert_eq!(parser_version(ClientId::Codex), 22);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
@@ -3964,6 +3972,10 @@ mod tests {
         assert_eq!(
             parser_version(ClientId::TraeCli),
             parser_version(ClientId::Codex) + crate::sessions::trae_cli::TRAE_CLI_PARSER_OFFSET
+        );
+        assert_eq!(
+            parser_version(ClientId::TraeCli),
+            22 + crate::sessions::trae_cli::TRAE_CLI_PARSER_OFFSET
         );
     }
 
@@ -4269,6 +4281,12 @@ mod tests {
             write_shard_with_limit(&shard, stale, &[entry], MAX_CACHE_SHARD_BYTES).unwrap();
             assert!(SourceMessageCache::load().get(current, &source).is_none());
         }
+    }
+
+    #[test]
+    fn test_antigravity_protobuf_parser_version_invalidates_v1_entries() {
+        assert_eq!(parser_version(ClientId::Antigravity), 2);
+        assert_eq!(parser_version(ClientId::AntigravityCli), 2);
     }
 
     #[test]
@@ -5194,7 +5212,7 @@ mod tests {
             ),
             (
                 "tencent buddy",
-                &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 0)],
+                &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 1)],
             ),
             (
                 "codebuff chat",

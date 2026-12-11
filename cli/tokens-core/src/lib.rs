@@ -1584,6 +1584,157 @@ fn parse_all_messages_streaming<S: MessageSink>(
         unreachable!("uncached Codex sources return before fingerprint validation")
     }
 
+    const OPENCODE_CLAUDE_FALLBACK_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct ClaudeAgentTurnKey {
+        input: i64,
+        output_total: i64,
+        cache_read: i64,
+        cache_write: i64,
+    }
+
+    impl ClaudeAgentTurnKey {
+        fn from_message(message: &UnifiedMessage) -> Option<Self> {
+            let output_total = message
+                .tokens
+                .output
+                .saturating_add(message.tokens.reasoning);
+            let total = message
+                .tokens
+                .input
+                .saturating_add(output_total)
+                .saturating_add(message.tokens.cache_read)
+                .saturating_add(message.tokens.cache_write);
+            if total <= 0 {
+                return None;
+            }
+            Some(Self {
+                input: message.tokens.input,
+                output_total,
+                cache_read: message.tokens.cache_read,
+                cache_write: message.tokens.cache_write,
+            })
+        }
+    }
+
+    fn parse_claude_lane(
+        scan_result: &scanner::ScanResult,
+        home_dir: &str,
+        source_cache: &mut message_cache::SourceMessageCache,
+        pricing: Option<&pricing::PricingService>,
+    ) -> Vec<UnifiedMessage> {
+        let claude_home = PathBuf::from(home_dir);
+        let claude_outcomes: Vec<CachedParseOutcome> = scan_result
+            .get(ClientId::Claude)
+            .par_iter()
+            .map(|path| {
+                // Claude Code rewrites a transcript in place on resume/compact,
+                // so a file can lose assistant turns it already published. The
+                // retaining loader keeps those turns in the cache entry for as
+                // long as the file itself exists; deleting the transcript still
+                // drops them via `prune_missing_files`, which is what makes local
+                // disk remain the source of truth.
+                //
+                // Only assistant turns are eligible: their `messageId:requestId`
+                // key comes from the API response, so a retained copy still
+                // collapses against the same turn replayed into a forked
+                // transcript. Tool-result keys embed the transcript's file stem
+                // and would not — see `dedup_key_is_globally_stable`.
+                load_or_parse_source_with_fingerprint_retaining_history(
+                    message_cache::CacheIdentity::for_client(ClientId::Claude),
+                    path,
+                    source_cache,
+                    pricing,
+                    sessions::claudecode::dedup_key_is_globally_stable,
+                    |path, cached| {
+                        message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
+                            path,
+                            cached,
+                            Some(&claude_home),
+                        )
+                    },
+                    |path| {
+                        sessions::claudecode::parse_claude_file_with_home(path, Some(&claude_home))
+                    },
+                )
+            })
+            .collect();
+        let mut claude_messages: Vec<(bool, UnifiedMessage)> = Vec::new();
+        let mut claude_keyed_indices: HashMap<String, usize> = HashMap::new();
+        for outcome in claude_outcomes {
+            for message in outcome.messages {
+                let Some(key) = message.dedup_key.clone().filter(|key| !key.is_empty()) else {
+                    claude_messages.push((false, message));
+                    continue;
+                };
+                let is_retained = outcome.retained_message_keys.contains(&key);
+                let Some(index) = claude_keyed_indices.get(&key).copied() else {
+                    claude_keyed_indices.insert(key, claude_messages.len());
+                    claude_messages.push((is_retained, message));
+                    continue;
+                };
+
+                let (existing_is_retained, existing) = &mut claude_messages[index];
+                merge_claude_cross_file_duplicate(
+                    existing,
+                    existing_is_retained,
+                    message,
+                    is_retained,
+                    pricing,
+                );
+            }
+            if let Some(entry) = outcome.cache_entry {
+                source_cache.insert(entry);
+            }
+        }
+        claude_messages
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect()
+    }
+
+    fn index_claude_messages_for_opencode_dedup(
+        messages: &[UnifiedMessage],
+        session_ids: &mut HashSet<String>,
+        turn_timestamps: &mut HashMap<ClaudeAgentTurnKey, Vec<i64>>,
+    ) {
+        for message in messages {
+            if message.client != "claude" {
+                continue;
+            }
+            if !message.session_id.is_empty() {
+                session_ids.insert(message.session_id.clone());
+            }
+            if let Some(key) = ClaudeAgentTurnKey::from_message(message) {
+                turn_timestamps
+                    .entry(key)
+                    .or_default()
+                    .push(message.timestamp);
+            }
+        }
+    }
+
+    fn consume_matching_claude_turn(
+        turn_timestamps: &mut HashMap<ClaudeAgentTurnKey, Vec<i64>>,
+        message: &UnifiedMessage,
+    ) -> bool {
+        let Some(key) = ClaudeAgentTurnKey::from_message(message) else {
+            return false;
+        };
+        let Some(timestamps) = turn_timestamps.get_mut(&key) else {
+            return false;
+        };
+        if let Some(pos) = timestamps
+            .iter()
+            .position(|&ts| (ts - message.timestamp).abs() <= OPENCODE_CLAUDE_FALLBACK_WINDOW_MS)
+        {
+            timestamps.swap_remove(pos);
+            return true;
+        }
+        false
+    }
+
     let scan_result = scanner::scan_all_clients_with_scanner_settings(
         home_dir,
         clients,
@@ -1611,6 +1762,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             timezone: timezone.is_pinned().then_some(timezone),
         }
     };
+    let include_claude = include_synthetic || clients.iter().any(|c| c == "claude");
     let include_devin_cli = include_synthetic || clients.iter().any(|c| c == "devin-cli");
     let include_devin_desktop = include_synthetic || clients.iter().any(|c| c == "devin-desktop");
     // Freebuff and Codebuff share the manicode scan bucket in the scanner (the
@@ -1620,10 +1772,30 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let include_codebuff = include_all || clients.iter().any(|c| c == "codebuff");
     let include_freebuff = include_all || clients.iter().any(|c| c == "freebuff");
 
+    // Parse Claude Code before OpenCode so OpenCode's `claude-agent` provider
+    // rows can yield to surviving local Claude Code transcripts (which carry
+    // exact model IDs, pricing, and complete turn counts; missuo/tokens#152).
+    let mut claude_indexed = false;
+    let mut claude_session_ids: HashSet<String> = HashSet::new();
+    let mut claude_turn_timestamps: HashMap<ClaudeAgentTurnKey, Vec<i64>> = HashMap::new();
+    if include_claude {
+        let claude_messages =
+            parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+        index_claude_messages_for_opencode_dedup(
+            &claude_messages,
+            &mut claude_session_ids,
+            &mut claude_turn_timestamps,
+        );
+        claude_indexed = true;
+        all_messages.extend(claude_messages);
+        flush_lane(&mut all_messages, &flush_context, sink);
+    }
+
     // Parse OpenCode: prefer SQLite, collapse forked SQLite history there, then
     // suppress legacy JSON overlap by message identity.
     let mut opencode_seen: HashSet<String> = HashSet::new();
     let mut opencode_sqlite_locations: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut opencode_messages: Vec<UnifiedMessage> = Vec::new();
 
     for db_path in &scan_result.opencode_dbs {
         let CachedParseOutcome {
@@ -1646,7 +1818,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     continue;
                 }
             }
-            all_messages.push(message);
+            opencode_messages.push(message);
         }
 
         if let Some(entry) = cache_entry {
@@ -1673,7 +1845,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         })
         .collect();
     for outcome in opencode_outcomes {
-        all_messages.extend(outcome.messages.into_iter().filter(|message| {
+        opencode_messages.extend(outcome.messages.into_iter().filter(|message| {
             message
                 .dedup_key
                 .as_ref()
@@ -1683,6 +1855,53 @@ fn parse_all_messages_streaming<S: MessageSink>(
             source_cache.insert(entry);
         }
     }
+
+    // Drop OpenCode `claude-agent` rows whose underlying Claude Code transcript
+    // is present locally so the session is counted once under `claude` (with
+    // exact model IDs and pricing), while preserving older OpenCode rows whose
+    // Claude transcripts have already been cleaned up.
+    let has_opencode_claude_agent = opencode_messages
+        .iter()
+        .any(|m| sessions::opencode::is_claude_agent_provider(&m.provider_id));
+    if has_opencode_claude_agent {
+        if !claude_indexed {
+            let claude_lookup =
+                parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+            index_claude_messages_for_opencode_dedup(
+                &claude_lookup,
+                &mut claude_session_ids,
+                &mut claude_turn_timestamps,
+            );
+        }
+        if !claude_session_ids.is_empty() || !claude_turn_timestamps.is_empty() {
+            let mut native_sessions: HashMap<String, HashSet<String>> = HashMap::new();
+            for db_path in &scan_result.opencode_dbs {
+                for (oc_session_id, claude_ids) in
+                    sessions::opencode::collect_claude_agent_native_sessions(db_path)
+                {
+                    native_sessions
+                        .entry(oc_session_id)
+                        .or_default()
+                        .extend(claude_ids);
+                }
+            }
+            opencode_messages.retain(|message| {
+                if !sessions::opencode::is_claude_agent_provider(&message.provider_id) {
+                    return true;
+                }
+                if claude_session_ids.contains(&message.session_id) {
+                    return false;
+                }
+                if let Some(mapped_ids) = native_sessions.get(&message.session_id) {
+                    return !mapped_ids
+                        .iter()
+                        .any(|native_id| claude_session_ids.contains(native_id));
+                }
+                !consume_matching_claude_turn(&mut claude_turn_timestamps, message)
+            });
+        }
+    }
+    all_messages.extend(opencode_messages);
 
     // Parse MiMo Code: SQLite database(s)
     // OpenCode is the largest lane; release it before MiMo Code starts.
@@ -1734,71 +1953,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // MiMo Code is done indexing into `all_messages`; release it.
-    flush_lane(&mut all_messages, &flush_context, sink);
-
-    let claude_home = PathBuf::from(home_dir);
-    let claude_outcomes: Vec<CachedParseOutcome> = scan_result
-        .get(ClientId::Claude)
-        .par_iter()
-        .map(|path| {
-            // Claude Code rewrites a transcript in place on resume/compact,
-            // so a file can lose assistant turns it already published. The
-            // retaining loader keeps those turns in the cache entry for as
-            // long as the file itself exists; deleting the transcript still
-            // drops them via `prune_missing_files`, which is what makes local
-            // disk remain the source of truth.
-            //
-            // Only assistant turns are eligible: their `messageId:requestId`
-            // key comes from the API response, so a retained copy still
-            // collapses against the same turn replayed into a forked
-            // transcript. Tool-result keys embed the transcript's file stem
-            // and would not — see `dedup_key_is_globally_stable`.
-            load_or_parse_source_with_fingerprint_retaining_history(
-                message_cache::CacheIdentity::for_client(ClientId::Claude),
-                path,
-                &source_cache,
-                pricing,
-                sessions::claudecode::dedup_key_is_globally_stable,
-                |path, cached| {
-                    message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
-                        path,
-                        cached,
-                        Some(&claude_home),
-                    )
-                },
-                |path| sessions::claudecode::parse_claude_file_with_home(path, Some(&claude_home)),
-            )
-        })
-        .collect();
-    let mut claude_messages: Vec<(bool, UnifiedMessage)> = Vec::new();
-    let mut claude_keyed_indices: HashMap<String, usize> = HashMap::new();
-    for outcome in claude_outcomes {
-        for message in outcome.messages {
-            let Some(key) = message.dedup_key.clone().filter(|key| !key.is_empty()) else {
-                claude_messages.push((false, message));
-                continue;
-            };
-            let is_retained = outcome.retained_message_keys.contains(&key);
-            let Some(index) = claude_keyed_indices.get(&key).copied() else {
-                claude_keyed_indices.insert(key, claude_messages.len());
-                claude_messages.push((is_retained, message));
-                continue;
-            };
-
-            let (existing_is_retained, existing) = &mut claude_messages[index];
-            merge_claude_cross_file_duplicate(
-                existing,
-                existing_is_retained,
-                message,
-                is_retained,
-                pricing,
-            );
-        }
-        if let Some(entry) = outcome.cache_entry {
-            source_cache.insert(entry);
-        }
-    }
-    all_messages.extend(claude_messages.into_iter().map(|(_, message)| message));
     flush_lane(&mut all_messages, &flush_context, sink);
 
     // Rollouts OpenClaw drove through Codex app-server leave the codex parser
@@ -3320,6 +3474,21 @@ fn partition_workbuddy_paths(paths: &[PathBuf]) -> (Vec<&PathBuf>, Vec<&PathBuf>
         .partition(|path| sessions::workbuddy::is_detailed_workbuddy_source(path))
 }
 
+/// Find the root and shorten the path for later lookups.
+fn disjoint_set_root(parents: &mut [usize], node: usize) -> usize {
+    let mut root = node;
+    while parents[root] != root {
+        root = parents[root];
+    }
+    let mut walk = node;
+    while parents[walk] != root {
+        let next = parents[walk];
+        parents[walk] = root;
+        walk = next;
+    }
+    root
+}
+
 fn merge_workbuddy_messages(
     detailed_messages: Vec<UnifiedMessage>,
     fallback_messages: Vec<UnifiedMessage>,
@@ -3339,12 +3508,43 @@ fn merge_workbuddy_messages(
         .filter(|message| !message.session_id.is_empty())
         .map(|message| message.session_id.clone())
         .collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut merged: Vec<UnifiedMessage> = detailed_messages
+    // Group by session key and every copy key. The largest row represents
+    // the group, with scan order breaking ties.
+    let mut parents: Vec<_> = (0..detailed_messages.len()).collect();
+    let mut sessions = HashMap::new();
+    let mut copies = HashMap::new();
+    let completeness = |index: usize| {
+        (
+            detailed_messages[index].tokens.total(),
+            std::cmp::Reverse(index),
+        )
+    };
+    for (index, message) in detailed_messages.iter().enumerate() {
+        let Some(key) = message.dedup_key.as_deref() else {
+            continue;
+        };
+        let (session_key, copy_keys) = sessions::tencent_buddy::split_workbuddy_dedup_key(key);
+        let by_session = *sessions.entry(session_key).or_insert(index);
+        let by_copy = copy_keys
+            .lines()
+            .map(|key| *copies.entry(key).or_insert(index));
+        for previous in std::iter::once(by_session).chain(by_copy) {
+            let left = disjoint_set_root(&mut parents, previous);
+            let right = disjoint_set_root(&mut parents, index);
+            if completeness(left) >= completeness(right) {
+                parents[right] = left;
+            } else {
+                parents[left] = right;
+            }
+        }
+    }
+    let mut merged: Vec<_> = detailed_messages
         .into_iter()
-        .filter(|message| should_keep_deduped_message(&mut seen, message))
+        .enumerate()
+        .filter_map(|(index, message)| (parents[index] == index).then_some(message))
         .collect();
 
+    let mut seen = HashSet::new();
     merged.extend(fallback_messages.into_iter().filter(|message| {
         !detailed_sessions.contains(&message.session_id)
             && should_keep_deduped_message(&mut seen, message)
@@ -4165,6 +4365,7 @@ mod tests {
     use serial_test::serial;
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::io::Write;
+    use std::path::Path;
 
     #[test]
     fn graph_sink_keeps_only_one_bounded_pricing_batch() {
@@ -4537,6 +4738,121 @@ mod tests {
             cost,
             dedup_key.map(str::to_string),
         )
+    }
+
+    fn parse_workbuddy_usage_fixture(
+        path: &Path,
+        session: &str,
+        rows: &[(&str, Option<&str>, i64)],
+    ) -> Vec<UnifiedMessage> {
+        let lines: String = rows
+            .iter()
+            .map(|(event, provider_message, input)| {
+                let record = serde_json::json!({
+                    "id": event,
+                    "type": "function_call",
+                    "sessionId": session,
+                    "timestamp": 1782883200000_i64,
+                    "providerData": {
+                        "messageId": provider_message,
+                        "requestModelId": "glm-5.2",
+                        "rawUsage": {"prompt_tokens": input, "completion_tokens": 5}
+                    }
+                });
+                format!("{record}\n")
+            })
+            .collect();
+        std::fs::write(path, lines).unwrap();
+        crate::sessions::workbuddy::parse_workbuddy_file(path)
+    }
+
+    #[test]
+    fn workbuddy_counts_a_copied_provider_call_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut detailed = Vec::new();
+        for (file, session, event, provider_message) in [
+            (
+                "original",
+                "original",
+                "original-event",
+                Some("provider-message"),
+            ),
+            ("copy", "copy", "original-event", Some("provider-message")),
+            (
+                "overlap",
+                "original",
+                "another-record",
+                Some("provider-message"),
+            ),
+            (
+                "other-call",
+                "other-call",
+                "different-event",
+                Some("provider-message"),
+            ),
+            ("no-provider-a", "no-provider-a", "local-event", None),
+            ("no-provider-b", "no-provider-b", "local-event", None),
+        ] {
+            let messages = parse_workbuddy_usage_fixture(
+                &dir.path().join(format!("{file}.jsonl")),
+                session,
+                &[(event, provider_message, 10)],
+            );
+            assert_eq!(messages.len(), 1);
+            detailed.extend(messages);
+        }
+        for order in [[0, 1, 2], [1, 2, 0], [2, 1, 0], [2, 0, 1]] {
+            let rows = order
+                .into_iter()
+                .chain(3..detailed.len())
+                .map(|index| detailed[index].clone())
+                .collect();
+            let merged = super::merge_workbuddy_messages(rows, Vec::new());
+            assert_eq!(merged.len(), 4, "file order {order:?}");
+            assert_eq!(merged.iter().map(|m| m.tokens.total()).sum::<i64>(), 60);
+            for session in ["other-call", "no-provider-a", "no-provider-b"] {
+                assert!(merged.iter().any(|message| message.session_id == session));
+            }
+        }
+    }
+
+    #[test]
+    fn workbuddy_matches_copies_of_rows_folded_within_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let smaller = ("copied-event", Some("provider-message"), 10);
+        let larger = ("overlapping-event", Some("provider-message"), 20);
+        let copy =
+            parse_workbuddy_usage_fixture(&dir.path().join("copy.jsonl"), "copy", &[smaller]);
+        for rows in [[smaller, larger], [larger, smaller]] {
+            let mut original = parse_workbuddy_usage_fixture(
+                &dir.path().join("original.jsonl"),
+                "original",
+                &rows,
+            );
+            assert_eq!(original.len(), 1);
+            original.extend(copy.iter().cloned());
+            let merged = super::merge_workbuddy_messages(original, Vec::new());
+            assert_eq!(merged.len(), 1, "record order {rows:?}");
+            assert_eq!(merged[0].tokens.total(), 25);
+        }
+    }
+
+    #[test]
+    fn workbuddy_keeps_the_larger_copy_in_either_scan_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut detailed = Vec::new();
+        for (session, input) in [("copy", 10), ("original", 20)] {
+            detailed.extend(parse_workbuddy_usage_fixture(
+                &dir.path().join(format!("{session}.jsonl")),
+                session,
+                &[("same-event", Some("provider-message"), input)],
+            ));
+        }
+        for rows in [detailed.clone(), detailed.into_iter().rev().collect()] {
+            let merged = super::merge_workbuddy_messages(rows, Vec::new());
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].tokens.total(), 25);
+        }
     }
 
     #[test]

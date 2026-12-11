@@ -13,6 +13,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "codebuff",
   "freebuff",
   "droid",
+  "factory-cloud",
   "openclaw",
   "hermes",
   "pi",
@@ -46,6 +47,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "workbuddy",
   "devin-cli",
   "devin-desktop",
+  "devin-cloud",
   "reasonix",
   "fx",
   "senpi",
@@ -62,6 +64,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "craft-agent",
   "qoder",
   "kwwk",
+  "artex",
 ] as const;
 
 export type CcMirrorClientType = `cc-mirror/${string}`;
