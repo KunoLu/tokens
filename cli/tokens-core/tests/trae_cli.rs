@@ -9,8 +9,7 @@ use tokens_core::scanner::{scan_all_clients_with_scanner_settings, ScannerSettin
 use tokens_core::sessions::codex::parse_codex_file;
 use tokens_core::sessions::trae_cli::parse_trae_cli_file;
 use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing_uncached, ClientId,
-    LocalParseOptions, UnifiedMessage,
+    parse_local_unified_messages_with_pricing_uncached, ClientId, LocalParseOptions, UnifiedMessage,
 };
 
 // Shapes from the TRAE CLI 0.200.19 fixtures in kenn-io/agentsview
@@ -59,25 +58,13 @@ fn total_tokens(messages: &[UnifiedMessage]) -> i64 {
 
 async fn assert_lane_usage(home: &Path, client: ClientId, expected: &[i64], turns: usize) {
     let options = options(home, client.as_str());
-    let parsed = parse_local_clients(options.clone()).unwrap();
-    assert_eq!(parsed.counts.get(client) as usize, expected.len());
-    let mut parsed_totals: Vec<_> = parsed
-        .messages
-        .iter()
-        .map(|message| {
-            message.input
-                + message.output
-                + message.cache_read
-                + message.cache_write
-                + message.reasoning
-        })
-        .collect();
-    parsed_totals.sort_unstable();
-    assert_eq!(parsed_totals, expected, "local/TUI lane");
-
     let messages = parse_local_unified_messages_with_pricing_uncached(options, None)
         .await
         .unwrap();
+    assert_eq!(messages.len(), expected.len());
+    assert!(messages
+        .iter()
+        .all(|message| message.client == client.as_str()));
     let mut unified_totals: Vec<_> = messages
         .iter()
         .map(|message| message.tokens.total())
@@ -121,9 +108,6 @@ async fn trae_cli_rollouts_are_counted_under_their_own_client() {
         &ScannerSettings::default(),
     );
     assert_eq!(scan.get(ClientId::TraeCli).len(), 2);
-
-    let parsed = parse_local_clients(options(home.path(), "trae-cli")).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::TraeCli), 2);
 
     let messages =
         parse_local_unified_messages_with_pricing_uncached(options(home.path(), "trae-cli"), None)

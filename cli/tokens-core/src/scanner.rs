@@ -414,10 +414,6 @@ pub fn copilot_exporter_path_with_env_strategy(use_env_roots: bool) -> Option<Pa
     Some(PathBuf::from(trimmed))
 }
 
-pub fn copilot_exporter_path() -> Option<PathBuf> {
-    copilot_exporter_path_with_env_strategy(true)
-}
-
 /// Whether an OpenClaw transcript name is a compaction checkpoint snapshot.
 ///
 /// OpenClaw writes these as `<session>.checkpoint.<uuid>.jsonl`; its archive
@@ -1085,6 +1081,94 @@ enum OmoTaskState {
     DefaultLayout,
 }
 
+fn parse_jsonc(contents: &str) -> Option<Value> {
+    serde_json::from_str(contents)
+        .ok()
+        .or_else(|| serde_json::from_str(&strip_jsonc_syntax(contents)).ok())
+}
+
+fn strip_jsonc_syntax(contents: &str) -> String {
+    let chars: Vec<char> = contents.chars().collect();
+    let mut without_comments = String::with_capacity(contents.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_string {
+            without_comments.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            without_comments.push(ch);
+            index += 1;
+        } else if ch == '/' && chars.get(index + 1) == Some(&'/') {
+            index += 2;
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+        } else if ch == '/' && chars.get(index + 1) == Some(&'*') {
+            without_comments.push(' ');
+            index += 2;
+            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+                index += 1;
+            }
+            index = (index + 2).min(chars.len());
+        } else {
+            without_comments.push(ch);
+            index += 1;
+        }
+    }
+
+    let chars: Vec<char> = without_comments.chars().collect();
+    let mut out = String::with_capacity(without_comments.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if ch == ',' {
+            let next = chars[index + 1..].iter().find(|c| !c.is_ascii_whitespace());
+            if !matches!(next, Some(&'}') | Some(&']')) {
+                out.push(ch);
+            }
+        } else {
+            out.push(ch);
+        }
+        index += 1;
+    }
+
+    out
+}
+
 /// Read OmO's `task` state-directory setting out of one `.omo` directory.
 ///
 /// OmO loads `omo.jsonc` and falls back to `omo.json`
@@ -1102,7 +1186,7 @@ fn omo_task_state(omo_dir: &Path) -> OmoTaskState {
         let Ok(contents) = std::fs::read_to_string(omo_dir.join(filename)) else {
             continue;
         };
-        let Some(config) = crate::opencode_model_name::parse_jsonc(&contents) else {
+        let Some(config) = parse_jsonc(&contents) else {
             continue;
         };
         let Some(task) = config.get("task") else {
