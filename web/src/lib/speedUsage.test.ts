@@ -318,6 +318,72 @@ describe("model route metadata", () => {
     });
   }
 
+  const splitUsage = (parts: Partial<Contribution["tokens"]>): Contribution["tokens"] => ({
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, ...parts,
+  });
+
+  for (const [existingPart, newPart] of [
+    ["input", "output"], ["output", "input"], ["input", "cacheRead"],
+    ["cacheRead", "cacheWrite"], ["output", "reasoning"],
+  ] as const) {
+    test(`first legacy growth prices same-name traffic with disjoint ${existingPart}/${newPart} usage`, () => {
+      const route = contrib("codex", "group/a", 0, 0, 2, {
+        tokens: splitUsage({ [existingPart]: 100 }), cost: 0,
+      });
+      const stored = contrib("codex", "gpt-5", 0, 0, 2, {
+        tokens: route.tokens, cost: 0.0002, routes: ["group/a"],
+      });
+      const direct = contrib("codex", "gpt-5", 0, 0, 1, {
+        tokens: splitUsage({ [newPart]: 20 }), cost: 0.0002,
+      });
+      const initial = aggregate([stored]).codex;
+      const merge = (before: ClientBreakdownData, ...rows: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          { codex: JSON.parse(JSON.stringify(before)) }, aggregate(rows), new Set(["codex"]),
+        ).merged.codex;
+      const actual = merge(initial, route, direct);
+      expect(actual).toEqual(merge(merge(initial, route), direct, route));
+      expect(actual.cost).toBeCloseTo(0.0004, 10);
+      expect(actual.models.unknown).toMatchObject({ tokens: 20, messages: 1, [newPart]: 20 });
+      expect(actual.models["gpt-5"]).toEqual(initial.models["gpt-5"]);
+      expect(merge(actual, direct, route)).toEqual(actual);
+    });
+  }
+
+  for (const topology of ["shared", "multiple", "partial overlap", "missing history"] as const) {
+    test(`first legacy growth prices only provably new rows within a ${topology} component`, () => {
+      const routeKey = "group/shared";
+      const row = (id: string, parts: Partial<Contribution["tokens"]>, messages: number, cost: number,
+        routes?: string[]) => contrib("codex", id, 0, 0, messages, { tokens: splitUsage(parts), cost, routes });
+      const initial = aggregate([
+        row("gpt-5", { input: 100 }, 2, 0.0002, [routeKey]),
+        row("gpt-5-mini", { output: 90 }, 2, 0.0009, [routeKey]),
+      ]);
+      const usesSamePart = topology === "partial overlap";
+      const missingHistory = topology === "missing history";
+      const before = row(routeKey, { input: 100, output: 90 }, 4, 0);
+      const route = { ...before, messages: missingHistory ? 3 : 4 };
+      const direct = row("gpt-5", { input: usesSamePart ? 1 : 0, output: 20 }, 1, 0.0002);
+      const second = row("gpt-5-mini", { input: 20 }, 1, 0.0001);
+      const independent = row("auto/paid", { input: 80, output: 8 }, 1, 0.00024);
+      const rows = [route, direct, independent];
+      if (topology === "multiple") rows.push(second);
+      const merge = (stored: Record<string, ClientBreakdownData>, next: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          JSON.parse(JSON.stringify(stored)), aggregate(next), new Set(["codex"]),
+        ).merged;
+      const result = merge(initial, rows);
+      const extraCost = missingHistory ? 0 : 0.00024 + (usesSamePart ? 0 : 0.0002)
+        + (topology === "multiple" ? 0.0001 : 0);
+      expect(result.codex.cost).toBeCloseTo(initial.codex.cost + extraCost, 10);
+      expect(result.codex.tokens).toBe(aggregate(rows).codex.tokens);
+      expect(result.codex.models["gpt-5"]).toEqual(initial.codex.models["gpt-5"]);
+      expect(merge(initial, [...rows].reverse())).toEqual(result);
+      expect(merge(result, [...rows].reverse())).toEqual(result);
+      if (!missingHistory && !usesSamePart) expect(merge(merge(initial, [before]), rows)).toEqual(result);
+    });
+  }
+
   test("a new legacy quote at unchanged usage anchors only future growth", () => {
     const first = aggregate([routed(["auto/a"])]);
     const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };

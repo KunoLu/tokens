@@ -390,6 +390,11 @@ function legacyRowGrowthCost(next: ModelBreakdownData, prior: LegacyCodexRow | u
   return Math.max(0, next.cost - prior.quotedCost);
 }
 
+function hasCompleteTokenUsage(usage: UsageCounts): boolean {
+  return usage.messages > 0 && usage.messages <= usage.tokens &&
+    tokenParts.reduce((total, field) => total + usage[field], 0) === usage.tokens;
+}
+
 // A served model may aggregate direct traffic and several routes. If models
 // share a route, its legacy row can only cover the combined history once.
 function firstLegacyCodexBasis(
@@ -399,9 +404,12 @@ function firstLegacyCodexBasis(
 ): LegacyCodexRow | undefined {
   const modelsByKey = new Map<string, string[]>();
   const keysByModel = new Map<string, string[]>();
-  const pending = new Map(previous);
+  const models = new Map(previous);
+  const pending = new Set(models.keys());
+  const requiredRoutes = new Set<string>();
   for (const [modelId, model] of previous) {
     const routes = new Set(model.routes ?? []);
+    for (const route of routes) requiredRoutes.add(route);
     // Each requested route accounts for at least one message. When those
     // messages already exhaust the row, a direct request cannot overlap it.
     if (model.messages > routes.size || !routes.size) routes.add(modelId);
@@ -416,15 +424,14 @@ function firstLegacyCodexBasis(
 
   const groupedGrowth = { ...emptyUsage };
   let complete = !pending.has("unknown");
-  for (const modelId of pending.keys()) {
+  for (const modelId of pending) {
     const group = [modelId];
     let modelCount = 0;
     const keys = new Set<string>();
     const historical: LegacyCodexRow = { ...emptyUsage };
     for (const member of group) {
-      const model = pending.get(member);
-      if (!model) continue;
-      pending.delete(member);
+      if (!pending.delete(member)) continue;
+      const model = models.get(member)!;
       modelCount++;
       if (!model.routes?.length && model.cost > 0) historical.quotedCost = model.cost;
       for (const field of usageCounts) historical[field] += model[field];
@@ -438,7 +445,21 @@ function firstLegacyCodexBasis(
       }
     }
 
-    const matching = [...keys].filter((key) => Object.hasOwn(incoming, key));
+    const matching = [...keys].filter((key) => {
+      if (!Object.hasOwn(incoming, key)) return false;
+      if (requiredRoutes.has(key)) return true;
+
+      // Each emitted Codex usage message has tokens. An optional direct key
+      // with disjoint token parts cannot contain a message from any model
+      // that could have submitted under that key.
+      const row = incoming[key];
+      if (!hasCompleteTokenUsage(row)) return true;
+      return (modelsByKey.get(key) ?? []).some((member) => {
+        const model = models.get(member)!;
+        return !hasCompleteTokenUsage(model) ||
+          tokenParts.some((field) => row[field] > 0 && model[field] > 0);
+      });
+    });
     if (matching.length === 1) {
       const [key] = matching;
       if (modelCount > 1) delete historical.quotedCost;
