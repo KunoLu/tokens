@@ -23,7 +23,7 @@ const messages = {
   upgradeMacosNote: "Do not start or restart a resident background service after upgrading — it bypasses your shell alias's TOKENS_API_URL and submits usage upstream.",
   upgradeLinuxNote: "Your existing systemd drop-in pointing to this site is preserved. If you previously enabled the resident service with enable-tokens-service.sh, restart it after upgrading.",
   upgradeWindowsNote: "Your existing PowerShell $PROFILE function continues to apply automatically — no need to rerun pre-install-tokens.ps1.",
-  upgradeRefreshHint: "After upgrading, run {submit} to automatically supersede corrected Antigravity, OpenCode, and Codex history. If you were affected by WorkBuddy duplicate-session inflation or OpenCode full-day zeroing, run {replace}.",
+  upgradeRefreshHint: "After upgrading, run {submit} to refresh historical counts. If you previously submitted duplicate Codex usage from a Cindy copy, verify your local logs cover the entire affected period, then replace only that client and date range on the original device, for example {replace}. A day with no local usage in that window loses its stored Codex usage for that device.",
   usageTitle: "Everyday use",
   usageDesc: "These five cover submitting usage. Hiding a profile is in Private mode below.",
   loginHint: "Register on this site and stay signed in before you run tokens login. The browser opens this site's /device page; enter the code from the terminal.",

@@ -6,6 +6,7 @@ import {
   validateSubmission,
 } from "./submission";
 import {
+  applyAuthoritativeClientCoverage,
   mergeClientBreakdownsWithRegressionGuard,
   type ClientBreakdownData,
 } from "../db/helpers";
@@ -247,4 +248,30 @@ describe("MCP server names opt-in (#121)", () => {
   test("a non-boolean opt-in signal is rejected", () => {
     expect(validateSubmission(submission({ mcpServersOptIn: "yes" })).valid).toBe(false);
   });
+});
+
+test("Codex correction honors scoped replacement without disabling same-device protection", () => {
+  const stored = { codex: breakdownAt(4, 66), claude: breakdownAt(1, 40) };
+  const corrected = { codex: breakdownAt(4, 33) };
+  const clients = new Set(["codex"]);
+  const coverage = [{ client: "codex", parserRevision: 4, start: "2026-12-01", end: "2026-12-02" }];
+
+  expect(mergeClientBreakdownsWithRegressionGuard(stored, corrected, clients).merged.codex.tokens).toBe(66);
+  expect(mergeClientBreakdownsWithRegressionGuard(stored, {}, clients).merged.codex.tokens).toBe(66);
+
+  const inRange = applyAuthoritativeClientCoverage(stored, corrected, "2026-12-01", coverage);
+  expect(inRange.tombstonedClients).toEqual([]);
+  const merged = mergeClientBreakdownsWithRegressionGuard(inRange.mergeBase, corrected, clients).merged;
+  expect(merged.codex.tokens).toBe(33);
+  expect(merged.codex.provenance?.schemaVersion).toBe(4);
+  expect(merged.claude).toEqual(stored.claude);
+
+  const missing = applyAuthoritativeClientCoverage(stored, {}, "2026-12-02", coverage);
+  expect(missing.tombstonedClients).toEqual(["codex"]);
+  expect(missing.mergeBase).toEqual({ claude: stored.claude });
+  for (const date of ["2026-11-30", "2026-12-03"]) {
+    const outside = applyAuthoritativeClientCoverage(stored, {}, date, coverage);
+    expect(outside.tombstonedClients).toEqual([]);
+    expect(outside.mergeBase).toEqual(stored);
+  }
 });

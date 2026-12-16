@@ -141,9 +141,9 @@ Your existing PowerShell `$PROFILE` function continues to apply automatically â€
 no need to rerun `pre-install-tokens.ps1`.
 
 **Refresh historical counts:** After upgrading, run `tokens submit` to
-automatically supersede corrected Antigravity, OpenCode, and Codex history. If
-you were affected by WorkBuddy duplicate-session inflation or OpenCode full-day
-zeroing, run `tokens submit --replace`.
+automatically supersede corrected Antigravity, OpenCode, and Codex history. If a previous submission counted a Cindy copy of a Codex rollout twice, see
+the scoped replacement instructions below. The same command can correct
+WorkBuddy duplicate sessions or OpenCode full-day zeroing.
 
 See [docs/deploy/tokens-cli-usage.en.md](./docs/deploy/tokens-cli-usage.en.md).
 

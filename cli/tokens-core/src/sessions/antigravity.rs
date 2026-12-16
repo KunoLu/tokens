@@ -32,23 +32,29 @@ fn is_conversation_db(path: &Path) -> bool {
 /// token counts. Otherwise, prefer the cache to an incomplete database scan;
 /// combining their usage could double count responses whose IDs differ.
 /// Matching cache responses can still date database rows missing a turn time.
-pub(crate) type ConversationRows = (bool, Vec<(UnifiedMessage, bool, Option<i64>)>);
+type GenerationRows = Vec<(UnifiedMessage, bool, Option<i64>)>;
+pub(crate) type ConversationRows = (bool, GenerationRows);
 
-pub(crate) fn scan_conversation(path: &Path) -> ConversationRows {
+pub(crate) fn scan_conversation(
+    path: &Path,
+) -> (super::antigravity_cli::ConversationRead, GenerationRows) {
     let mut rows = Vec::new();
-    let complete = super::antigravity_cli::scan_antigravity_conversation_db(
+    let read = super::antigravity_cli::scan_antigravity_conversation_db(
         path,
         "antigravity",
         &mut |message, has_turn_timestamp, gen_idx| {
             rows.push((message, has_turn_timestamp, gen_idx));
         },
     );
-    (complete, rows)
+    (read, rows)
 }
 
 #[cfg(test)]
 fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
-    merge_antigravity_sources(paths, scan_conversation)
+    merge_antigravity_sources(paths, |path| {
+        let (read, rows) = scan_conversation(path);
+        (read.usage_complete, rows)
+    })
 }
 
 pub(crate) fn merge_antigravity_sources(

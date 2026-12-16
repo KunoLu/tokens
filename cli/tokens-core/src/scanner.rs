@@ -2512,6 +2512,7 @@ fn scan_all_clients_with_env_strategy_inner(
         push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &grok_sessions);
     }
 
+    let mut extra_codex_roots = Vec::new();
     for (client_id, path) in extra_scan_paths_for(scanner_settings, &enabled_with_lookups) {
         warn_if_escapes_home(Path::new(home_dir), client_id, &path);
         if client_id == ClientId::Qoder
@@ -2521,7 +2522,9 @@ fn scan_all_clients_with_env_strategy_inner(
             extra_qoder_dbs.push(path);
             continue;
         }
-        if client_id == ClientId::DevinCli {
+        if client_id == ClientId::Codex {
+            extra_codex_roots.push(path);
+        } else if client_id == ClientId::DevinCli {
             devin_cli_roots.push(path);
         } else if client_id == ClientId::Grok {
             push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &path);
@@ -2869,6 +2872,12 @@ fn scan_all_clients_with_env_strategy_inner(
             ClientId::Codex,
             codex_archived_path,
         );
+
+        // Manual roots can contain native rollouts copied by Cindy.
+        // Register them after native sessions and archives for attribution.
+        for path in extra_codex_roots {
+            push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Codex, path);
+        }
 
         // Codex headless: <headless_root>/codex/*.jsonl
         for root in &headless_roots {

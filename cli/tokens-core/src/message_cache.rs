@@ -1592,9 +1592,9 @@ fn parser_version(client: ClientId) -> u32 {
         // usage decoder no longer counts the model enum as input, extracts
         // cache writes, and maps thinking/response output to the right buckets.
         // Byte-identical databases parse differently, so cached rows must be
-        // rebuilt.
-        ClientId::Antigravity => 2,
-        ClientId::AntigravityCli => 2,
+        // rebuilt. v3 also rejects cached fallback dates from an incomplete read.
+        ClientId::Antigravity => 3,
+        ClientId::AntigravityCli => 3,
         // The remaining clients parse their own formats and have never
         // shipped a parser-only change that leaves byte-identical input
         // parsing differently, so all of them are at version 1. Repeating
@@ -1627,10 +1627,10 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mcode => 1,
         ClientId::LmStudio => 1,
         ClientId::Hindsight => 1,
-        ClientId::Mizar => 1,
-        // First version of the Freehand session + call-trace parser.
-        ClientId::Freehand => 1,
-        ClientId::Vibe => 1,
+        ClientId::Mizar => 2,
+        // v2 treats the creation or removal of an empty trace as a parse change.
+        ClientId::Freehand => 2,
+        ClientId::Vibe => 2,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
@@ -4318,9 +4318,9 @@ mod tests {
     }
 
     #[test]
-    fn test_antigravity_protobuf_parser_version_invalidates_v1_entries() {
-        assert_eq!(parser_version(ClientId::Antigravity), 2);
-        assert_eq!(parser_version(ClientId::AntigravityCli), 2);
+    fn test_antigravity_cache_version_rejects_older_date_fallbacks() {
+        assert_eq!(parser_version(ClientId::Antigravity), 3);
+        assert_eq!(parser_version(ClientId::AntigravityCli), 3);
     }
 
     #[test]
@@ -5724,7 +5724,7 @@ mod tests {
             ContentHashMode::SamplesOnly,
         )
         .unwrap();
-        assert_eq!(base.related_files.len(), 4);
+        assert_eq!(base.related_files.len(), 2);
         assert!(base.related_files.iter().all(|related| !related.exists));
         assert!(matches!(
             SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&base)),
@@ -5779,7 +5779,7 @@ mod tests {
             SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&with_meta)),
             Some(FingerprintStatus::Unchanged)
         ));
-        assert_eq!(parser_version(ClientId::Freehand), 1);
+        assert_eq!(parser_version(ClientId::Freehand), 2);
     }
 
     #[test]

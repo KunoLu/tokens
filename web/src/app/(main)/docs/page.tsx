@@ -305,7 +305,7 @@ export default async function DocsPage() {
           <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
             {richText(t("docs.upgradeRefreshHint"), {
               submit: <code className="font-mono text-[13px]">tokens submit</code>,
-              replace: <code className="font-mono text-[13px]">tokens submit --replace</code>,
+              replace: <code className="font-mono text-[13px]">tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace</code>,
             })}
           </p>
         </Section>

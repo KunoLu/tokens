@@ -2829,18 +2829,18 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::dsh::parse_dsh_file,
     );
 
-    // Mizar append-only JSONL transcripts. Each `assistant` entry carries
-    // authoritative per-call usage with no embedded monetary cost, and forks
-    // copy the parent prefix verbatim up to `forkSeq` (inclusive), so one
-    // cross-file dedup pass backs up the `forkSeq` boundary.
-    parse_cached_lane_deduped(
+    // Keep the copied prefix in the per-file cache. Which copy counts
+    // depends on what other transcripts are available in this scan.
+    let mut mizar_messages = Vec::new();
+    parse_cached_lane(
         &scan_result,
         &mut source_cache,
         pricing,
-        &mut all_messages,
+        &mut mizar_messages,
         ClientId::Mizar,
         sessions::mizar::parse_mizar_file,
     );
+    all_messages.extend(sessions::mizar::dedup_fork_copies(mizar_messages));
 
     // Freehand (microsoft/FreeHand) session directories
     // (`~/.freehand/sessions/<id>/session.json`). The parse also reads the
@@ -3306,6 +3306,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     // de-duplicated per session) by `merge_antigravity_sources`.
     let identity = message_cache::CacheIdentity::for_client(ClientId::Antigravity);
     let new_entries = std::sync::Mutex::new(Vec::new());
+    let invalidated_paths = std::sync::Mutex::new(Vec::new());
     let antigravity_messages = sessions::antigravity::merge_antigravity_sources(
         scan_result.get(ClientId::Antigravity),
         |path| {
@@ -3331,11 +3332,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 Some(message_cache::FingerprintStatus::Changed(fingerprint)) => Some(fingerprint),
                 None => None,
             };
-            let (complete, rows) = sessions::antigravity::scan_conversation(path);
+            let (read, rows) = sessions::antigravity::scan_conversation(path);
             // Partial reads and rows that need a generation index still use
             // the live scan. Fallback timestamp indices fit the existing cache.
             if let Some(fingerprint) = fingerprint.filter(|_| {
-                complete
+                read.cacheable()
                     && !rows.is_empty()
                     && rows
                         .iter()
@@ -3360,9 +3361,21 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     ),
                 );
             }
-            (complete, rows)
+            if !read.cacheable() && cached.is_some() {
+                invalidated_paths
+                    .lock()
+                    .expect("cache invalidations lock")
+                    .push(path.to_path_buf());
+            }
+            (read.usage_complete, rows)
         },
     );
+    for path in invalidated_paths
+        .into_inner()
+        .expect("cache invalidations lock")
+    {
+        source_cache.remove(identity, &path);
+    }
     for entry in new_entries.into_inner().expect("cache entries lock") {
         source_cache.insert(entry);
     }
@@ -3385,12 +3398,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 message_cache::SourceFingerprint::check_sqlite_path,
                 |path, _| {
                     let mut messages = Vec::new();
-                    let complete = sessions::antigravity_cli::scan_antigravity_conversation_db(
+                    let read = sessions::antigravity_cli::scan_antigravity_conversation_db(
                         path,
                         "antigravity-cli",
                         &mut |message, _, _| messages.push(message),
                     );
-                    (messages, complete)
+                    (messages, read.cacheable())
                 },
             )
         })
@@ -5483,6 +5496,168 @@ mod tests {
                 .is_none(),
             "a partial read must be retried on the next scan"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_freehand_empty_trace_changes_warm_scan() {
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let base = source.path().join(".freehand");
+        let session = base.join("sessions/20261211-141354-406d54");
+        let trace = base.join("trace/20261211-141354-406d54");
+        std::fs::create_dir_all(session.join(".state")).unwrap();
+        std::fs::write(session.join("session.json"), r#"{"created":1796083200.0}"#).unwrap();
+        std::fs::write(
+            session.join(".state/meta.json"),
+            r#"{"model_calls":1,"input_tokens":100,"output_tokens":10}"#,
+        )
+        .unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing(
+                source.path().to_str().unwrap(),
+                &["freehand".into()],
+                None,
+            )
+        };
+        assert_eq!(scan()[0].tokens.total(), 110);
+        std::fs::create_dir_all(&trace).unwrap();
+        assert!(scan().is_empty());
+        assert!(scan().is_empty());
+        std::fs::remove_dir(trace).unwrap();
+        assert_eq!(scan()[0].tokens.total(), 110);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_mizar_deduplicates_only_copy_lineage_and_keeps_orphaned_prefix() {
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let root = source.path().join(".mizar/sessions/repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let inherited = r#"{"record":"entry","seq":3,"ts":1797120005000,"event":{"type":"assistant","usage":{"inputTokens":100,"outputTokens":5}}}"#;
+        let own = r#"{"record":"entry","seq":5,"ts":1797120608000,"event":{"type":"assistant","usage":{"inputTokens":10,"outputTokens":5}}}"#;
+        let parent = root.join("20261213T080000Z_parent.jsonl");
+        for (path, header, usage) in [
+            (
+                parent.clone(),
+                r#"{"record":"session","id":"parent"}"#,
+                inherited.to_string(),
+            ),
+            (
+                root.join("20261213T075000Z_child.jsonl"),
+                r#"{"record":"session","id":"child","parentId":"parent","forkSeq":3}"#,
+                format!("{inherited}\n{own}"),
+            ),
+            (
+                root.join("20261213T090000Z_independent.jsonl"),
+                r#"{"record":"session","id":"independent"}"#,
+                inherited.to_string(),
+            ),
+        ] {
+            std::fs::write(path, format!("{header}\n{usage}\n")).unwrap();
+        }
+        let scan = || {
+            parse_all_messages_with_pricing(
+                source.path().to_str().unwrap(),
+                &["mizar".into()],
+                None,
+            )
+        };
+        for _ in 0..2 {
+            let messages = scan();
+            assert_eq!(
+                messages.iter().map(|row| row.tokens.total()).sum::<i64>(),
+                225
+            );
+            assert!(messages.iter().any(|row| row.session_id == "parent"));
+            assert!(messages.iter().any(|row| row.session_id == "independent"));
+        }
+        std::fs::remove_file(parent).unwrap();
+        let messages = scan();
+        assert_eq!(
+            messages.iter().map(|row| row.tokens.total()).sum::<i64>(),
+            225
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|row| row.session_id == "child")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_antigravity_optional_date_sources_control_cache_completeness() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let home = source.path().to_str().unwrap();
+        for (client, directory) in [
+            (
+                ClientId::Antigravity,
+                source.path().join(".gemini/antigravity/conversations"),
+            ),
+            (
+                ClientId::AntigravityCli,
+                ClientId::AntigravityCli
+                    .data()
+                    .resolve_path_with_env_strategy(home, false)
+                    .into(),
+            ),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("dates.db");
+            write_conversation(
+                &path,
+                &[build_row(Some("gemini-3-flash-a"), None, "resp-date")],
+            );
+            let scan_cache = || {
+                let messages =
+                    parse_all_messages_with_pricing(home, &[client.as_str().into()], None);
+                assert_eq!(messages.len(), 1);
+                let cached = message_cache::SourceMessageCache::load();
+                cached
+                    .get(message_cache::CacheIdentity::for_client(client), &path)
+                    .is_some()
+            };
+            let exec = |sql| {
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute_batch(sql)
+                    .unwrap()
+            };
+            exec("DROP TABLE IF EXISTS steps; DROP TABLE IF EXISTS trajectory_metadata_blob;");
+            assert!(
+                scan_cache(),
+                "a database without optional tables is complete"
+            );
+            exec("CREATE TABLE steps(step_type INTEGER, metadata BLOB); INSERT INTO steps VALUES (15, 42);");
+            assert!(!scan_cache(), "row decode failure in steps is not complete");
+            exec("DROP TABLE steps; CREATE TABLE steps(unexpected BLOB);");
+            assert!(
+                !scan_cache(),
+                "an unreadable steps query is not a missing table"
+            );
+            exec("DROP TABLE steps; CREATE TABLE trajectory_metadata_blob(data BLOB); INSERT INTO trajectory_metadata_blob VALUES (NULL);");
+            assert!(
+                !scan_cache(),
+                "row decode failure in trajectory metadata is not complete"
+            );
+            exec("DROP TABLE trajectory_metadata_blob; CREATE TABLE trajectory_metadata_blob(unexpected BLOB);");
+            assert!(
+                !scan_cache(),
+                "an unreadable trajectory query is not a missing table"
+            );
+            exec("DROP TABLE trajectory_metadata_blob;");
+            assert!(scan_cache(), "a complete scan can be cached again");
+        }
     }
 
     #[test]
@@ -14136,9 +14311,9 @@ mod tests {
         let cache_home = tempfile::TempDir::new().unwrap();
         let source_home = tempfile::TempDir::new().unwrap();
         let _cache_env = redirect_cache_home(cache_home.path());
-        let rollout = |provider: &str| {
+        let rollout = |provider: &str, id: &str| {
             let meta = format!(
-                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"01a24335-1f97-7f11-8275-c5504d66cebc","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{id}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
             );
             [
                 meta.as_str(),
@@ -14154,7 +14329,7 @@ mod tests {
         for (codex_home, provider) in [
             (source_home.path().join(".codex"), "openai"),
             (
-                std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home"),
+                std::path::PathBuf::from(&app_data).join("CindyGlobal/codex-home"),
                 "cindy_gateway",
             ),
             (
@@ -14168,18 +14343,67 @@ mod tests {
                 codex_home.join("sessions/2026/12/01")
             };
             std::fs::create_dir_all(&sessions).unwrap();
-            std::fs::write(sessions.join(name), rollout(provider)).unwrap();
+            std::fs::write(
+                sessions.join(name),
+                rollout(provider, "01a24335-1f97-7f11-8275-c5504d66cebc"),
+            )
+            .unwrap();
         }
 
-        let messages = parse_all_messages_with_pricing(
-            source_home.path().to_str().unwrap(),
-            &["codex".to_string()],
-            None,
-        );
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].tokens.input, 30);
-        // The Codex home is queued before built-in extra roots, so the native copy wins.
-        assert_eq!(messages[0].provider_id, "openai");
+        let cindy = std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home/sessions");
+        let extra = source_home.path().join("custom-sessions");
+        std::fs::create_dir_all(&extra).unwrap();
+        let independent_id = "01a24335-1f97-7f11-8275-c5504d66cebf";
+        std::fs::write(
+            extra.join(format!(
+                "rollout-2026-12-01T08-00-00-{independent_id}.jsonl"
+            )),
+            rollout("azure", independent_id),
+        )
+        .unwrap();
+
+        let rates = [("openai/gpt-5.5", 0.001), ("azure/gpt-5.5", 0.002)]
+            .into_iter()
+            .map(|(key, rate)| {
+                (
+                    key.to_string(),
+                    pricing::ModelPricing {
+                        input_cost_per_token: Some(rate),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let pricing = pricing::PricingService::new(rates, HashMap::new());
+        for roots in [vec![cindy.clone(), extra.clone()], vec![extra, cindy]] {
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [("codex".into(), roots)].into(),
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                let messages = parse_all_messages_with_pricing_with_env_strategy(
+                    source_home.path().to_str().unwrap(),
+                    &["codex".into()],
+                    Some(&pricing),
+                    false,
+                    &settings,
+                );
+                assert_eq!(messages.len(), 2);
+                let native = messages
+                    .iter()
+                    .find(|row| row.provider_id == "openai")
+                    .unwrap();
+                assert_eq!(native.provider_id, "openai");
+                assert_eq!(native.tokens.total(), 33);
+                assert!((native.cost - 0.030).abs() < 1e-10, "{}", native.cost);
+                let independent = messages
+                    .iter()
+                    .find(|row| row.provider_id == "azure")
+                    .unwrap();
+                assert_ne!(native.session_id, independent.session_id);
+                assert_eq!(independent.tokens.total(), 33);
+            }
+        }
     }
 
     #[test]

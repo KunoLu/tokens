@@ -19,21 +19,13 @@ async fn vibe_counts_each_completion_once_at_its_segment_time() {
             "config":{"active_model":"alias","model_name":"deepseek-v4-1-flash-1017"}}"#,
     )
     .unwrap();
-    fs::write(
-        session.join("generations/3/manifest.json"),
-        r#"{"created_at":"2026-11-26T14:30:03.261Z","recovery_journal_segment":{"path":"journal/42.jsonl"}}"#,
-    ).unwrap();
     let completion = r#"{"type":"action_result","record_sha256":"abc","payload":{"result":{"type":"completion_succeeded","result":{"usage":{"input_tokens":12066,"output_tokens":137,"cached_input_tokens":100,"cache_write_tokens":20,"reasoning_tokens":129,"total_tokens":12203}}}}}"#;
     let echo = r#"{"type":"core_input","payload":{"input":{"command":{"result":{"usage":{"input_tokens":12066,"output_tokens":137}}}}}}"#;
-    fs::write(
-        session.join("journal/42.jsonl"),
-        format!("{completion}\n{echo}\n{{broken\n"),
-    )
-    .unwrap();
-    fs::write(
-        session.join("journal/73.jsonl"),
-        format!("{completion}\n{}", r#"{"type":"action_result","payload":{"result":{"result":{"usage":{"input_tokens":2,"output_tokens":3,"reasoning_tokens":9}}}}}"#),
-    ).unwrap();
+    let dated = format!("{completion}\n{echo}\n{{broken\n");
+    let undated = format!(
+        "{completion}\n{}",
+        r#"{"type":"action_result","payload":{"result":{"result":{"usage":{"input_tokens":2,"output_tokens":3,"reasoning_tokens":9}}}}}"#
+    );
 
     assert!(ClientId::Vibe.submit_default());
     let options = LocalParseOptions {
@@ -45,25 +37,90 @@ async fn vibe_counts_each_completion_once_at_its_segment_time() {
         year: None,
         scanner_settings: ScannerSettings::default(),
     };
-    let mut messages = parse_local_unified_messages_with_pricing_uncached(options, None)
-        .await
+    for (segment, duplicate) in [("42.jsonl", "73.jsonl"), ("73.jsonl", "42.jsonl")] {
+        fs::write(session.join("journal").join(segment), &dated).unwrap();
+        fs::write(session.join("journal").join(duplicate), &undated).unwrap();
+        fs::write(
+            session.join("generations/3/manifest.json"),
+            serde_json::json!({"created_at":"2026-11-26T14:30:03.261Z","recovery_journal_segment":{"path":format!("journal/{segment}")}}).to_string(),
+        ).unwrap();
+        let mut messages =
+            parse_local_unified_messages_with_pricing_uncached(options.clone(), None)
+                .await
+                .unwrap();
+        messages.sort_by_key(|message| message.timestamp);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].timestamp, 1795482311939);
+        assert_eq!(messages[0].tokens.total(), 5);
+        assert_eq!(messages[0].tokens.reasoning, 3);
+        let call = &messages[1];
+        assert_eq!(call.timestamp, 1795703403261);
+        assert_eq!(call.client, "vibe");
+        assert_eq!(call.session_id, "session-1");
+        assert_eq!(call.workspace_label.as_deref(), Some("demo"));
+        assert_eq!(call.model_id, "deepseek-v4-1-flash-1017");
+        assert_eq!(call.tokens.input, 11946);
+        assert_eq!(call.tokens.cache_read, 100);
+        assert_eq!(call.tokens.cache_write, 20);
+        assert_eq!(call.tokens.output, 8);
+        assert_eq!(call.tokens.reasoning, 129);
+        assert_eq!(call.tokens.total(), 12203);
+    }
+}
+
+#[tokio::test]
+async fn review_vibe_does_not_expose_the_active_model_alias() {
+    let home = common::temp_home();
+    let session = home.path().join(".vibe/logs/session/unified/folder");
+    fs::create_dir_all(session.join("journal")).unwrap();
+    fs::write(
+        session.join("journal/1.jsonl"),
+        r#"{"type":"action_result","payload":{"result":{"result":{"usage":{"input_tokens":100,"output_tokens":10}}}}}"#,
+    ).unwrap();
+    let options = LocalParseOptions {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        use_env_roots: false,
+        clients: Some(vec!["vibe".into()]),
+        since: None,
+        until: None,
+        year: None,
+        scanner_settings: ScannerSettings::default(),
+    };
+    for (config, model, provider) in [
+        (
+            serde_json::json!({"active_model":"dev-alias","model_name":"gpt-5","provider":"azure"}),
+            "gpt-5",
+            "azure",
+        ),
+        (
+            serde_json::json!({"active_model":"dev-alias","model_name":"gpt-5"}),
+            "gpt-5",
+            "openai",
+        ),
+        (
+            serde_json::json!({"active_model":"dev-alias","model_name":"local-r1"}),
+            "local-r1",
+            "unknown",
+        ),
+        (
+            serde_json::json!({"active_model":"dev-alias"}),
+            "unknown",
+            "unknown",
+        ),
+    ] {
+        fs::write(
+            session.join("meta.json"),
+            serde_json::json!({
+                "session_id":"session-1", "start_time":"2026-12-01T00:00:00Z", "config":config
+            })
+            .to_string(),
+        )
         .unwrap();
-    messages.sort_by_key(|message| message.timestamp);
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].timestamp, 1795482311939);
-    assert_eq!(messages[0].tokens.total(), 5);
-    assert_eq!(messages[0].tokens.reasoning, 3);
-    let call = &messages[1];
-    assert_eq!(call.timestamp, 1795703403261);
-    assert_eq!(call.client, "vibe");
-    assert_eq!(call.session_id, "session-1");
-    assert_eq!(call.workspace_label.as_deref(), Some("demo"));
-    assert_eq!(call.model_id, "deepseek-v4-1-flash-1017");
-    assert_eq!(call.provider_id, "alias");
-    assert_eq!(call.tokens.input, 11946);
-    assert_eq!(call.tokens.cache_read, 100);
-    assert_eq!(call.tokens.cache_write, 20);
-    assert_eq!(call.tokens.output, 8);
-    assert_eq!(call.tokens.reasoning, 129);
-    assert_eq!(call.tokens.total(), 12203);
+        let messages = parse_local_unified_messages_with_pricing_uncached(options.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].model_id, model);
+        assert_eq!(messages[0].provider_id, provider);
+    }
 }

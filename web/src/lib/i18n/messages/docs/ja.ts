@@ -23,7 +23,7 @@ const messages = {
   upgradeMacosNote: "アップグレード後に常駐バックグラウンドサービスを起動・再起動しないでください。シェルのエイリアスにある TOKENS_API_URL をバイパスして上流に送信されてしまいます。",
   upgradeLinuxNote: "このサイトを指す既存の systemd drop-in 設定は保持されます。以前に enable-tokens-service.sh で常駐サービスを有効化している場合は、アップグレード後に上の再起動コマンドを実行してください。",
   upgradeWindowsNote: "既存の PowerShell $PROFILE 関数が自動的に適用されるため、pre-install-tokens.ps1 を再実行する必要はありません。",
-  upgradeRefreshHint: "アップグレード後に {submit} を実行すると、Antigravity・OpenCode・Codex の履歴修正分が自動で反映されます。WorkBuddy の複製セッションによる水増しや OpenCode の全日ゼロ化の影響を受けた場合は {replace} を実行してください。",
+  upgradeRefreshHint: "アップグレード後に {submit} を実行すると履歴が更新されます。Cindy のコピーによる Codex の重複を修正する場合は、対象期間のログがそろっていることを確認し、元の端末でクライアントと日付を指定して置き換えてください。例は {replace} です。指定期間内にローカルの記録がない日は、その端末の Codex の登録済み使用量が削除されます。",
   usageTitle: "日常の使い方",
   usageDesc: "この 5 つは使用量の送信をカバーします。プロフィールを隠す方法は下のプライベートモードを参照してください。",
   loginHint: "tokens login を実行する前に、このサイトで登録してサインインしたままにしてください。ブラウザでこのサイトの /device ページが開くので、ターミナルのコードを入力します。",

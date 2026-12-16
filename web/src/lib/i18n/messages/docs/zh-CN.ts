@@ -23,7 +23,7 @@ const messages = {
   upgradeMacosNote: "升级后请勿启动或重启常驻后台服务——它会绕过 shell alias 中的 TOKENS_API_URL，导致用量误报到上游。",
   upgradeLinuxNote: "原有指向本站的 systemd drop-in 配置会保留。若此前已通过 enable-tokens-service.sh 启用常驻服务，升级后执行上面的重启命令。",
   upgradeWindowsNote: "原有的 PowerShell $PROFILE 函数会自动生效，无需重跑 pre-install-tokens.ps1。",
-  upgradeRefreshHint: "升级后运行 {submit} 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，请执行 {replace}。",
+  upgradeRefreshHint: "升级后运行 {submit} 刷新历史统计。如果曾重复提交 Cindy 复制的 Codex 用量，请先核实本机日志完整覆盖受影响日期，再从原设备限定客户端和日期替换，例如 {replace}。窗口内没有本地用量的日期会删除该设备原有的 Codex 用量。",
   usageTitle: "日常使用",
   usageDesc: "这五条覆盖上报。隐藏资料见下方私密模式。",
   loginHint: "先在本站注册并保持登录，再运行 tokens login。浏览器会打开本站的 /device 页面，把终端里的授权码填进去。",

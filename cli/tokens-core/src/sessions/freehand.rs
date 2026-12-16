@@ -226,8 +226,8 @@ fn freehand_home_for(session_json: &Path) -> Option<PathBuf> {
 
 /// Related files the parser reads for one session, watched by the cache
 /// fingerprint so an appended trace or edited config/meta invalidates the
-/// cached parse. Always returns the same entries (even when a file does not
-/// exist yet) so the fingerprint union stays stable.
+/// cached parse. The trace dependencies exist only once the trace directory
+/// is initialized: even an empty trace suppresses the legacy cumulative usage.
 pub(crate) fn freehand_related_paths(session_json: &Path) -> Vec<(String, PathBuf)> {
     let session_dir = session_json
         .parent()
@@ -243,7 +243,7 @@ pub(crate) fn freehand_related_paths(session_json: &Path) -> Vec<(String, PathBu
             session_dir.join(".state").join("meta.json"),
         ),
     ];
-    if let Some(trace_dir) = trace_dir {
+    if let Some(trace_dir) = trace_dir.filter(|dir| dir.exists()) {
         related.push((
             "trace/requests.jsonl".to_string(),
             trace_dir.join("requests.jsonl"),
@@ -871,8 +871,10 @@ mod tests {
     }
 
     #[test]
-    fn freehand_related_paths_are_stable_for_existing_and_missing_files() {
+    fn freehand_related_paths_include_missing_files_after_trace_initialization() {
         let fx = fixture();
+        assert_eq!(freehand_related_paths(&fx.session_json).len(), 2);
+        std::fs::create_dir_all(&fx.trace_dir).unwrap();
         let related = freehand_related_paths(&fx.session_json);
         let suffixes: Vec<&str> = related.iter().map(|(suffix, _)| suffix.as_str()).collect();
         assert_eq!(

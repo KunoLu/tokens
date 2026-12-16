@@ -62,11 +62,12 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
     else {
         return Vec::new();
     };
-    let active = text(&meta["config"]["active_model"]);
-    let model = text(&meta["config"]["model_name"])
-        .or(active)
+    let config = &meta["config"];
+    // active_model is a local configuration alias, even when it looks like a model ID.
+    let model = text(&config["model_name"]).unwrap_or("unknown");
+    let provider = text(&config["provider"])
+        .or_else(|| crate::provider_identity::inferred_provider_from_model_delimited(model))
         .unwrap_or("unknown");
-    let provider = active.unwrap_or("mistral");
     let workspace = text(&meta["origin_directory"]).and_then(normalize_workspace_key);
     let fallback = ["start_time", "end_time"]
         .into_iter()
@@ -92,10 +93,17 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
 
     let mut messages = Vec::new();
     let mut seen = HashSet::new();
-    for (key, journal) in files
+    let mut journals: Vec<_> = files
         .into_iter()
         .filter(|(key, _)| key.starts_with("journal/"))
-    {
+        .collect();
+    // Let dated copies claim their hashes first. Stable chronological order
+    // also resolves ties between dated copies without relying on filenames.
+    journals.sort_by_key(|(key, _)| match timestamps.get(key) {
+        Some(&timestamp) => (false, timestamp),
+        None => (true, 0),
+    });
+    for (key, journal) in journals {
         let Some(timestamp) = timestamps.get(&key).copied().or(fallback) else {
             continue;
         };

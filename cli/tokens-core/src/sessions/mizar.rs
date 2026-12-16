@@ -36,7 +36,7 @@ use super::utils::for_each_json_line;
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::TokenBreakdown;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Parse a single Mizar JSONL session file into [`UnifiedMessage`] records.
@@ -49,6 +49,7 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
     // Inclusive fork boundary: entries with `seq <= fork_seq` were copied
     // verbatim from the parent session by `SessionManager::fork` / `exec_fork`.
     let mut fork_seq: Option<u64> = None;
+    let mut parent_id: Option<String> = None;
 
     let mut fallback_provider: Option<String> = None;
     let mut fallback_model: Option<String> = None;
@@ -83,6 +84,10 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
                 if let Some(boundary) = value.get("forkSeq").and_then(Value::as_u64) {
                     fork_seq = Some(boundary);
                 }
+                parent_id = value
+                    .get("parentId")
+                    .and_then(non_empty_string)
+                    .map(str::to_string);
             }
             "header-patch" => {
                 if let Some(cwd_val) = value.get("cwd") {
@@ -144,12 +149,6 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
                         }
                     }
                     "assistant" => {
-                        // Skip the inherited prefix copied verbatim from the parent
-                        // session on fork (`seq <= forkSeq`).
-                        if fork_seq.is_some_and(|limit| seq <= limit) {
-                            return;
-                        }
-
                         let Some(usage) = event.get("usage") else {
                             return;
                         };
@@ -207,6 +206,17 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
                             return;
                         }
 
+                        // Save the direct copy link in the local cached key so the
+                        // merge can see it without reopening either transcript.
+                        let copied_from = parent_id
+                            .as_deref()
+                            .filter(|parent| {
+                                *parent != sid && fork_seq.is_some_and(|limit| seq <= limit)
+                            })
+                            .unwrap_or_default();
+                        let source_key =
+                            format!("{}:{copied_from}{seq}:{dedup_key}", copied_from.len());
+
                         let mut message = UnifiedMessage::new_with_dedup(
                             "mizar",
                             model_id,
@@ -215,7 +225,7 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
                             timestamp,
                             tokens,
                             0.0,
-                            Some(dedup_key),
+                            Some(source_key),
                         );
                         message.is_turn_start = is_turn_start;
                         messages.push(message);
@@ -247,6 +257,64 @@ pub fn parse_mizar_file(path: &Path) -> Vec<UnifiedMessage> {
     }
 
     messages
+}
+
+/// Merge only matching records connected by an explicit fork. A copied row
+/// can stand in for its origin when the original file or entry is missing.
+pub(crate) fn dedup_fork_copies(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
+    let keys: Vec<_> = messages
+        .iter()
+        .map(|row| split_source_key(row.dedup_key.as_deref()?))
+        .collect();
+    let mut parents = HashMap::new();
+    for (row, key) in messages.iter().zip(&keys) {
+        if let Some((Some(parent), record)) = *key {
+            parents
+                .entry((row.session_id.as_str(), record))
+                .or_insert(parent);
+        }
+    }
+
+    let mut winners = HashMap::new();
+    let mut keep = vec![true; messages.len()];
+    for (idx, (row, key)) in messages.iter().zip(&keys).enumerate() {
+        let Some((parent, record)) = *key else {
+            continue;
+        };
+        let mut origin = row.session_id.as_str();
+        let mut visited = HashSet::new();
+        while let Some(&next) = parents.get(&(origin, record)) {
+            if !visited.insert(origin) {
+                // A cyclic link cannot prove that either session originated this record.
+                origin = row.session_id.as_str();
+                break;
+            }
+            origin = next;
+        }
+        let native = parent.is_none();
+        let winner = winners.entry((origin, record)).or_insert((idx, native));
+        if idx == winner.0 {
+            continue;
+        }
+        if native && !winner.1 {
+            keep[winner.0] = false;
+            *winner = (idx, native);
+        } else {
+            keep[idx] = false;
+        }
+    }
+
+    messages
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(row, keep)| keep.then_some(row))
+        .collect()
+}
+
+fn split_source_key(key: &str) -> Option<(Option<&str>, &str)> {
+    let (length, contents) = key.split_once(':')?;
+    let (parent, identity) = contents.split_at_checked(length.parse().ok()?)?;
+    Some(((!parent.is_empty()).then_some(parent), identity))
 }
 
 /// Extract the session id from Mizar's `<YYYYMMDDTHHMMSSZ>_<id>.jsonl` file
@@ -368,12 +436,12 @@ mod tests {
     }
 
     #[test]
-    fn skips_inclusive_fork_prefix_and_counts_only_child_entries() {
+    fn keeps_inclusive_fork_prefix_when_reading_child_on_its_own() {
         let (_dir, path) = write_session(
             "20261213T081000Z_child-1.jsonl",
             &[
                 r#"{"record":"session","id":"child-1","formatVersion":1,"cwd":"/tmp/demo","parentId":"parent-1","forkSeq":3,"createdAtMs":1797120600000,"updatedAtMs":1797120600000,"eventCount":0,"surfaceCount":0}"#,
-                // Inherited entry at exact boundary seq == forkSeq (must be skipped).
+                // Inherited entry at exact boundary seq == forkSeq (retained until the merge).
                 r#"{"record":"entry","seq":3,"ts":1797120005000,"event":{"type":"assistant","blocks":[],"replay":{"protocol":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-6","response":{"id":"msg_parent","responseModel":"claude-sonnet-4-6"}},"usage":{"inputTokens":200,"outputTokens":40}}}"#,
                 // Child's own entry (seq > forkSeq, must be counted).
                 r#"{"record":"entry","seq":4,"ts":1797120605000,"event":{"type":"user","text":"continue"}}"#,
@@ -382,13 +450,14 @@ mod tests {
         );
 
         let messages = parse_mizar_file(&path);
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].session_id, "child-1");
-        assert_eq!(messages[0].tokens.input, 50);
-        assert_eq!(messages[0].tokens.output, 25);
-        assert_eq!(messages[0].tokens.cache_read, 300);
-        assert_eq!(messages[0].tokens.cache_write, 20);
-        assert!(messages[0].is_turn_start);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].tokens.total(), 240);
+        assert_eq!(messages[1].session_id, "child-1");
+        assert_eq!(messages[1].tokens.input, 50);
+        assert_eq!(messages[1].tokens.output, 25);
+        assert_eq!(messages[1].tokens.cache_read, 300);
+        assert_eq!(messages[1].tokens.cache_write, 20);
+        assert!(messages[1].is_turn_start);
     }
 
     #[test]
@@ -434,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn dedup_key_collapses_identical_records_across_untagged_fork_copies() {
+    fn identical_records_with_no_fork_link_stay_independent() {
         let record = r#"{"record":"entry","seq":2,"ts":1797121900000,"event":{"type":"assistant","blocks":[],"replay":{"protocol":"openai-responses","provider":"openai","model":"gpt-5","response":{"id":"resp-shared","responseModel":"gpt-5"}},"usage":{"inputTokens":100,"outputTokens":20}}}"#;
         let (_dir_a, path_a) = write_session(
             "20261213T083100Z_parent.jsonl",
@@ -455,6 +524,6 @@ mod tests {
         let b = parse_mizar_file(&path_b);
         assert_eq!(a.len(), 1);
         assert_eq!(b.len(), 1);
-        assert_eq!(a[0].dedup_key, b[0].dedup_key);
+        assert_eq!(dedup_fork_copies([a, b].concat()).len(), 2);
     }
 }

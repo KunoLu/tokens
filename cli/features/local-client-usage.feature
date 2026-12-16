@@ -109,3 +109,37 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     When CLI 扫描该数据库
     Then 本次统计包含可读用量
     And 下次扫描重新读取该数据库
+
+  Scenario: 手动添加 Cindy 路径也保留 Codex 原生归属
+    Given 同一 Codex 累计用量同时出现在原生会话和 Cindy 中，Cindy 也有独立会话
+    When CLI 在自动发现 Cindy 的同时扫描用户手动添加的 Cindy 路径
+    Then 重复用量按原生来源计价且只计一次，独立会话保留
+    And 调换附加路径顺序或使用缓存不会改变结果
+
+  Scenario: Freehand 初始化或移除空 trace 后重新判定历史用量
+    Given 一个没有 trace 的 Freehand 会话用旧版累计值计量
+    When 创建空 trace 后再次扫描，再删除该目录并重扫
+    Then 空 trace 存在时不计入旧累计值，删除后恢复旧累计值
+
+  Scenario: Vibe 重复记录使用有清单依据的日期
+    Given 同一笔 Vibe 用量出现在两个日志段，只有一个有带日期的清单
+    When 扫描并交换两个日志段的文件名后再次扫描
+    Then 用量只计一次且归入清单日期
+
+  Scenario: Vibe 只提交已识别的模型和提供商
+    Given Vibe 的活动模型是用户自定义配置名
+    When 汇总 Vibe 会话用量
+    Then 提供商使用明确记录的值或可信模型映射，证据缺失时为 unknown
+    And 自定义配置名不会进入模型或提供商字段
+
+  Scenario: Mizar 分支保留可读前缀
+    Given 一个 Mizar 分支复制了父会话前缀，另有一个无关会话记录相同用量
+    When 扫描所有会话，再移除父日志后扫描
+    Then 父子共用的记录只计一次且独立会话仍单独计数
+    And 父日志缺失时仍保留分支日志里的用量
+
+  Scenario: Antigravity 日期资料读取不完整时保留可读用量
+    Given 桌面版与 CLI 的对话库均有可读用量和部分不可读的日期资料
+    When 扫描旧版缺表、现有表读取失败和修复后的数据库
+    Then 缺可选表的旧库仍可复用扫描结果
+    And 读取失败时保留可读用量，下次重试日期资料
