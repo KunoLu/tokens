@@ -65,7 +65,7 @@
 use super::utils::{open_readonly_sqlite_opt, sqlite_for_each_row_on};
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::{pricing, provider_identity, TokenBreakdown};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -88,17 +88,28 @@ pub fn parse_antigravity_conversation_db(path: &Path, client: &'static str) -> V
     messages
 }
 
-/// Emit readable usage even if scanning fails. Return true only if the usage
-/// query reached EOF and decoded every SQLite row. Each emitted message carries
-/// whether its time came from a generation rather than the session or mtime,
-/// plus the original SQLite generation index.
-pub(super) fn scan_antigravity_conversation_db(
+#[derive(Default)]
+pub(crate) struct ConversationRead {
+    pub(crate) usage_complete: bool,
+    dates_complete: bool,
+}
+
+impl ConversationRead {
+    pub(crate) fn cacheable(&self) -> bool {
+        self.usage_complete && self.dates_complete
+    }
+}
+
+/// Emit readable usage even if a query is incomplete. The caller can
+/// select authoritative usage independently of whether dates can be cached.
+/// Each message carries its generation index and whether its time is per turn.
+pub(crate) fn scan_antigravity_conversation_db(
     path: &Path,
     client: &'static str,
     emit: &mut dyn FnMut(UnifiedMessage, bool, Option<i64>),
-) -> bool {
+) -> ConversationRead {
     let Some(conn) = open_readonly_sqlite_opt(path) else {
-        return false;
+        return ConversationRead::default();
     };
 
     let session_id = path
@@ -106,8 +117,8 @@ pub(super) fn scan_antigravity_conversation_db(
         .and_then(|stem| stem.to_str())
         .unwrap_or("unknown");
 
-    let meta = read_trajectory_meta(&conn, path);
-    let step_timestamps = read_step_timestamps(&conn, path);
+    let (meta, trajectory_complete) = read_trajectory_meta(&conn, path);
+    let (step_timestamps, steps_complete) = read_step_timestamps(&conn, path);
 
     // Buffered rather than streamed so a row missing its own `#19` can borrow
     // attribution from anywhere in the conversation, not just from rows that
@@ -159,7 +170,21 @@ pub(super) fn scan_antigravity_conversation_db(
         }
     }
 
-    scan.completed() && decoded_all
+    ConversationRead {
+        usage_complete: scan.completed() && decoded_all,
+        dates_complete: trajectory_complete && steps_complete,
+    }
+}
+
+fn optional_table_missing(conn: &Connection, name: &str) -> bool {
+    matches!(
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name = ?1 COLLATE NOCASE AND type IN ('table', 'view'))",
+            [name],
+            |row| row.get::<_, bool>(0),
+        ),
+        Ok(false)
+    )
 }
 
 /// Model attribution recovered from the conversation as a whole, for rows whose
@@ -458,14 +483,16 @@ struct TrajectoryMeta {
 /// per-generation `#9` wall-clock stamp drops to the file mtime when the blob
 /// is absent or undecodable. See [`TrajectoryMeta`] for why the two are
 /// reported separately.
-fn read_trajectory_meta(conn: &Connection, path: &Path) -> TrajectoryMeta {
-    let blob: Option<Vec<u8>> = conn
+fn read_trajectory_meta(conn: &Connection, path: &Path) -> (TrajectoryMeta, bool) {
+    let blob = conn
         .query_row(
             "SELECT data FROM trajectory_metadata_blob LIMIT 1",
             [],
             |row| row.get::<_, Vec<u8>>(0),
         )
-        .ok();
+        .optional();
+    let complete = blob.is_ok() || optional_table_missing(conn, "trajectory_metadata_blob");
+    let blob = blob.ok().flatten();
 
     let mut created_ms = None;
     let mut workspace_key = None;
@@ -482,12 +509,13 @@ fn read_trajectory_meta(conn: &Connection, path: &Path) -> TrajectoryMeta {
         }
     }
 
-    TrajectoryMeta {
+    let meta = TrajectoryMeta {
         created_ms,
         fallback_ms: created_ms.unwrap_or_else(|| file_modified_ms(path)),
         workspace_key,
         workspace_label,
-    }
+    };
+    (meta, complete)
 }
 
 fn session_created_ms(blob: &[u8]) -> Option<i64> {
@@ -514,15 +542,16 @@ struct StepTimestamps {
 /// In modern agy versions (1.1.18+), `chatModel.#9` in `gen_metadata` no longer carries
 /// a turn timestamp (it holds cache metadata instead). Looking up by `responseId`
 /// (or generation index) restores the genuine per-turn execution time.
-fn read_step_timestamps(conn: &Connection, path: &Path) -> StepTimestamps {
+fn read_step_timestamps(conn: &Connection, path: &Path) -> (StepTimestamps, bool) {
     let mut timestamps = StepTimestamps::default();
-    sqlite_for_each_row_on(
+    let mut decoded_all = true;
+    let scan = sqlite_for_each_row_on(
         conn,
         path,
         "SELECT metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL",
         None,
         &mut |row| {
-            let blob: Vec<u8> = row.get(0)?;
+            let blob: Vec<u8> = row.get(0).inspect_err(|_| decoded_all = false)?;
             if let Some(ts_ms) = message_field(&blob, 1).and_then(proto_timestamp_ms) {
                 if ts_ms > 0 {
                     if let Some(resp_id) = message_field(&blob, 9).and_then(|m| string_field(m, 11))
@@ -544,7 +573,9 @@ fn read_step_timestamps(conn: &Connection, path: &Path) -> StepTimestamps {
             Ok(())
         },
     );
-    timestamps
+    let complete = (scan.completed() && decoded_all)
+        || (scan == super::utils::SqliteScan::NotPrepared && optional_table_missing(conn, "steps"));
+    (timestamps, complete)
 }
 
 /// Per-generation wall-clock time from the `chatModel.#9` sub-message.
@@ -1045,7 +1076,7 @@ fn non_empty_string_field(buf: &[u8], field: u64) -> Option<&str> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use rusqlite::{params, Connection};
 

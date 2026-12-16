@@ -27,6 +27,7 @@
 - [20261128-v107-release-backfill](20261128-v107-release-backfill/task.md)
 - [20261128-v107-release-prep](20261128-v107-release-prep/task.md)
 - [20261211-v110-pr1-cli-prune-ci](20261211-v110-pr1-cli-prune-ci/task.md)
+- [20261216-v111-pr1-scanners-clients](20261216-v111-pr1-scanners-clients/task.md)
 - [brand-sweep](archive/2026-Q3/brand-sweep/task.md)
 - [prod-docker-assets](archive/2026-Q3/prod-docker-assets/task.md)
 - [scripts-ref-and-automation](archive/2026-Q3/scripts-ref-and-automation/task.md)

@@ -194,8 +194,12 @@ npm i -g tokens-cli@latest
 tokens submit
 ```
 
-常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项。若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，执行一次全量替换：
+常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项。同一解析修订号下，如果普通重提交的用量更少，服务端会保留原记录。
+
+若之前提交的 Codex 用量重复计入了 Cindy 副本，请先检查本机日志覆盖要纠正的每一天，再从原设备按客户端和日期替换。例如：
 
 ```bash
-tokens submit --replace
+tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace
 ```
+
+起止日期均包含。**窗口内某天没有本地 Codex 用量时，该设备之前提交的当天 Codex 用量会被删除。** 其他客户端、设备和窗口外日期的历史会保留。纠正 WorkBuddy 或 OpenCode 时，选择对应客户端和受影响日期。

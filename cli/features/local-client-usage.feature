@@ -82,3 +82,82 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     When 下一次调度因轻微抖动提前到达允许窗口
     Then CLI 不会仅因上次提交的执行耗时而跳过本次提交
     And 相对日期筛选不会因为跨午夜的早醒而使用前一天
+
+  Scenario: Cindy 下的原生会话归入原客户端
+    Given Cindy 导入了一份累计 token 数相同但提供商名称已改写的 Codex 会话
+    When CLI 同时扫描原会话和导入副本
+    Then 该会话的用量只计一次，并保留原会话的提供商
+
+  Scenario: 本地发现三种新增客户端的用量
+    Given Mizar、Freehand 和 Mistral Vibe 分别在本地写入用量
+    When CLI 扫描本地客户端
+    Then 三份用量分别归入 mizar、freehand 和 vibe
+
+  Scenario: Orca 隔离会话归到 Antigravity CLI
+    Given Orca 在隔离配置中写入 Antigravity CLI 会话
+    When CLI 扫描 Antigravity CLI 用量
+    Then 隔离目录的该会话归入 antigravity-cli
+
+  Scenario: Antigravity 桌面数据库更新后刷新统计
+    Given 本地已扫描桌面数据库并保存增量缓存
+    When 桌面客户端写入新的用量
+    Then 下次扫描包含新增用量
+    And 未变化的重复扫描返回相同用量
+
+  Scenario: 下次重扫未完整读取的 Antigravity CLI 数据库
+    Given Antigravity CLI 数据库只有部分用量可读取
+    When CLI 扫描该数据库
+    Then 本次统计包含可读用量
+    And 下次扫描重新读取该数据库
+
+  Scenario: 手动添加 Cindy 路径也保留 Codex 原生归属
+    Given 同一 Codex 累计用量同时出现在原生会话和 Cindy 中，Cindy 也有独立会话
+    When CLI 在自动发现 Cindy 的同时扫描用户手动添加的 Cindy 路径
+    Then 重复用量按原生来源计价且只计一次，独立会话保留
+    And 调换附加路径顺序或使用缓存不会改变结果
+
+  Scenario: Freehand 初始化或移除空 trace 后重新判定历史用量
+    Given 一个没有 trace 的 Freehand 会话用旧版累计值计量
+    When 创建空 trace 后再次扫描，再删除该目录并重扫
+    Then 空 trace 存在时不计入旧累计值，删除后恢复旧累计值
+
+  Scenario: Vibe 重复记录使用有清单依据的日期
+    Given 同一笔 Vibe 用量出现在两个日志段，只有一个有带日期的清单
+    When 扫描并交换两个日志段的文件名后再次扫描
+    Then 用量只计一次且归入清单日期
+
+  Scenario: Vibe 只提交已识别的模型和提供商
+    Given Vibe 的活动模型是用户自定义配置名
+    When 汇总 Vibe 会话用量
+    Then 提供商使用明确记录的值或可信模型映射，证据缺失时为 unknown
+    And 自定义配置名不会进入模型或提供商字段
+
+  Scenario: Mizar 分支保留可读前缀
+    Given 一个 Mizar 分支复制了父会话前缀，另有一个无关会话记录相同用量
+    When 扫描所有会话，再移除父日志后扫描
+    Then 父子共用的记录只计一次且独立会话仍单独计数
+    And 父日志缺失时仍保留分支日志里的用量
+
+  Scenario: Antigravity 日期资料读取不完整时保留可读用量
+    Given 桌面版与 CLI 的对话库均有可读用量和部分不可读的日期资料
+    When 扫描旧版缺表、现有表读取失败和修复后的数据库
+    Then 缺可选表的旧库仍可复用扫描结果
+    And 读取失败时保留可读用量，下次重试日期资料
+
+  Scenario: Codex 环境路径与设置路径并用时保留原生归属
+    Given 原生 Codex 会话或归档及其 Cindy 副本可读，另有独立会话
+    When 自动发现与环境变量、设置文件的额外路径同时启用并交换附加路径顺序
+    Then 冷扫和热扫均按原生来源计价，重复记录只计一次
+    And 显式指定主目录时略过环境变量提供的路径
+
+  Scenario: Vibe 跨根副本优先使用清单时间
+    Given 同一个 Vibe 会话与记录跨两个扫描根可读，另有不同记录和无法证明相同的会话
+    When 冷扫、热扫并交替新增或移除有效清单
+    Then 重复用量只计一次并优先归入清单日期，与扫描根顺序无关
+    And 仅扫描归档时保留可读用量，独立记录也保留
+
+  Scenario: Vibe 归档清单提供日期但缺少计价归属
+    Given 原会话有已知模型和提供商，同一条记录的归档副本有清单日期但缺少完整归属
+    When CLI 交换扫描根顺序并进行冷扫、热扫和单根缓存重用
+    Then 用量在清单日期只计一次，并按可信的模型和提供商组合计价
+    And 单独扫描任一副本时使用其自身证据，未知和独立记录保留

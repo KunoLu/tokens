@@ -56,6 +56,7 @@ const CLIENT_GRID: ReadonlyArray<{ id: string; name: string; logo: string }> = [
   })),
   { id: "orca", name: "Orca", logo: "/clients/client-orca.png" },
   { id: "paseo", name: "Paseo", logo: "/clients/client-paseo.svg" },
+  { id: "cindy", name: "Cindy", logo: "/clients/client-cindy.png" },
 ].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 
 // Commands stay literal; the notes beside them are dictionary keys resolved
@@ -304,7 +305,7 @@ export default async function DocsPage() {
           <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
             {richText(t("docs.upgradeRefreshHint"), {
               submit: <code className="font-mono text-[13px]">tokens submit</code>,
-              replace: <code className="font-mono text-[13px]">tokens submit --replace</code>,
+              replace: <code className="font-mono text-[13px]">tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace</code>,
             })}
           </p>
         </Section>
@@ -382,6 +383,10 @@ export default async function DocsPage() {
 
             <p className="text-sm leading-relaxed text-muted-foreground">
               {t("docs.paseoUsage")}
+            </p>
+
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {t("docs.cindyUsage")}
             </p>
 
             {/* A plain responsive grid rather than a table: these are names,

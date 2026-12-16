@@ -110,7 +110,7 @@ npm i -g tokens-cli@latest
 
 原有的 PowerShell `$PROFILE` function 会自动生效，无需重跑 `pre-install-tokens.ps1`。
 
-**刷新历史统计：** 升级后运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若曾受 WorkBuddy 复制会话虚高或 OpenCode 全天归零影响，执行 `tokens submit --replace`。
+**刷新历史统计：** 升级后运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若之前提交的 Codex 用量重复计入了 Cindy 副本，请按下方手册选择客户端和日期进行替换。WorkBuddy 复制会话虚高或 OpenCode 全天归零也可按此方式纠正。
 
 详见 [docs/deploy/tokens-cli-usage.md](./docs/deploy/tokens-cli-usage.md)。
 

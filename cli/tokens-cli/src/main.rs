@@ -879,6 +879,9 @@ pub enum ClientFilter {
     TraeCli,
     #[value(name = "devin-cloud")]
     DevinCloud,
+    Mizar,
+    Freehand,
+    Vibe,
     Synthetic,
 }
 
@@ -947,6 +950,9 @@ impl ClientFilter {
             Self::Kwwk => "kwwk",
             Self::TraeCli => "trae-cli",
             Self::DevinCloud => "devin-cloud",
+            Self::Mizar => "mizar",
+            Self::Freehand => "freehand",
+            Self::Vibe => "vibe",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1018,6 +1024,9 @@ impl ClientFilter {
             Self::Kwwk => Some(ClientId::Kwwk),
             Self::TraeCli => Some(ClientId::TraeCli),
             Self::DevinCloud => Some(ClientId::DevinCloud),
+            Self::Mizar => Some(ClientId::Mizar),
+            Self::Freehand => Some(ClientId::Freehand),
+            Self::Vibe => Some(ClientId::Vibe),
             Self::Synthetic => None,
         }
     }
@@ -1085,6 +1094,9 @@ impl ClientFilter {
             ClientId::Kwwk => Self::Kwwk,
             ClientId::TraeCli => Self::TraeCli,
             ClientId::DevinCloud => Self::DevinCloud,
+            ClientId::Mizar => Self::Mizar,
+            ClientId::Freehand => Self::Freehand,
+            ClientId::Vibe => Self::Vibe,
         }
     }
 
@@ -4214,6 +4226,43 @@ mod submit_payload_tests {
             serde_json::json!(["example-internal-service"])
         );
         assert_eq!(previewed["device"]["id"], "dev_test");
+    }
+
+    #[test]
+    fn codex_replacement_requires_scope_and_keeps_the_submit_revision() {
+        let selected = clients(&["codex"]);
+        let dates = DateRangeFlags {
+            since: Some("2026-12-01".into()),
+            until: Some("2026-12-03".into()),
+            ..Default::default()
+        };
+        assert!(resolve_submit_replacement(true, None, &dates).is_err());
+        assert!(
+            resolve_submit_replacement(true, Some(&selected), &DateRangeFlags::default()).is_err()
+        );
+        assert!(resolve_submit_replacement(false, Some(&selected), &dates)
+            .unwrap()
+            .is_none());
+        let replacement = resolve_submit_replacement(true, Some(&selected), &dates).unwrap();
+        let payload = build_submit_payload(&graph(), &device(), replacement.as_ref(), None);
+        let body: serde_json::Value =
+            serde_json::from_slice(&submit_request_body(&payload).unwrap()).unwrap();
+        let manifest = body["clientManifest"]["clients"].as_array().unwrap();
+        let codex = manifest
+            .iter()
+            .find(|entry| entry["client"] == "codex")
+            .unwrap();
+        assert_eq!(codex["parserRevision"], 4);
+        assert_eq!(
+            codex["coverage"],
+            serde_json::json!({
+                "mode": "full", "start": "2026-12-01", "end": "2026-12-03",
+                "missingData": "tombstone"
+            })
+        );
+        assert!(manifest
+            .iter()
+            .all(|entry| entry == codex || entry.get("coverage").is_none()));
     }
 
     #[test]

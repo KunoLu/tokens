@@ -482,6 +482,9 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
     let mut walker = WalkDir::new(root);
     if kwwk_sessions {
         walker = walker.max_depth(3);
+    } else if pattern == "vibe-session-meta" {
+        // Only <session>/meta.json; never descend into the chunk store.
+        walker = walker.max_depth(2);
     }
 
     let mut paths: Vec<PathBuf> = walker
@@ -716,6 +719,31 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                             })
                             .unwrap_or(false)
                 }
+                // Mizar: `<sessions_dir>/<encoded-cwd>/<YYYYMMDDTHHMMSSZ>_<id>.jsonl`.
+                // Skip anything under the sibling `blobs/` image-storage directory.
+                "mizar-session-jsonl" => {
+                    file_name.ends_with(".jsonl")
+                        && !path
+                            .components()
+                            .any(|component| component.as_os_str() == "blobs")
+                }
+                // Freehand: `<sessions>/<session-id>/session.json`. Anchoring on
+                // the metadata file keeps the sibling state/trace files out of
+                // the lane. The scanned root may be the sessions tree (normal
+                // case), a single session directory, or Freehand's home whose
+                // `sessions/` child holds the session directories.
+                "freehand-session-json" => {
+                    file_name == "session.json"
+                        && path.parent().is_some_and(|session_dir| {
+                            session_dir == Path::new(root)
+                                || session_dir.parent() == Some(Path::new(root))
+                                || session_dir
+                                    .parent()
+                                    .and_then(Path::file_name)
+                                    .is_some_and(|name| name == "sessions")
+                        })
+                }
+                "vibe-session-meta" => file_name == "meta.json",
                 "wire.jsonl" => file_name == "wire.jsonl",
                 // fx (vercel-labs/fx): one `usage-v2.json` per session
                 // directory under `~/.fx/sessions/<id>/`. WalkDir recursion
@@ -866,6 +894,36 @@ fn t3_antigravity_acp_scan_roots(home_dir: &Path, use_env_roots: bool) -> Vec<Pa
     roots
 }
 
+/// Per-session Antigravity CLI conversation roots isolated by Orca.
+///
+/// Orca runs each Antigravity CLI session in its own app-data directory,
+/// `<app data>/orca/agy-sessions/<session-hash>/`, instead of the default
+/// `~/.gemini/antigravity-cli/`. Session data there keeps the standalone CLI
+/// layout, so `conversations/*.db` is the same `gen_metadata` format the
+/// `antigravity-cli` client already parses. Only `conversations` is returned,
+/// which keeps the `brain/` artifact trees beside it out of the walk. The app
+/// data dir is `PathRoot::AppData`: `%APPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS and the XDG config home on Linux,
+/// derived from the scan home when env roots are off. Missing directories and
+/// session entries without `conversations` are skipped silently.
+fn orca_antigravity_session_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    // An explicit scan home must not pick up another user's Orca sessions.
+    let use_app_data_env =
+        use_env_roots && dirs::home_dir().is_some_and(|current| current == Path::new(home_dir));
+    let app_data =
+        PathBuf::from(PathRoot::AppData.resolve_with_env_strategy(home_dir, use_app_data_env));
+    let Ok(entries) = std::fs::read_dir(join_native_path(&app_data, "orca/agy-sessions")) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("conversations"))
+        .filter(|path| path.is_dir())
+        .collect();
+    roots.sort_unstable();
+    roots
+}
+
 /// Conversation-database roots of the Antigravity desktop app.
 ///
 /// Current Antigravity and Antigravity - Insiders builds store each
@@ -974,6 +1032,11 @@ pub fn built_in_extra_scan_paths_for(
     use_env_roots: bool,
 ) -> Vec<(ClientId, PathBuf)> {
     let mut paths = crate::paseo::discover_scan_paths(Path::new(home_dir), enabled, use_env_roots);
+    paths.extend(crate::cindy::discover_scan_paths(
+        home_dir,
+        enabled,
+        use_env_roots,
+    ));
 
     if enabled.contains(&ClientId::Qoder) {
         // The China edition (`@qodercn-ai/qoderclicn`, Qoder CN CLI/Desktop)
@@ -1102,6 +1165,11 @@ pub fn built_in_extra_scan_paths_for(
     if enabled.contains(&ClientId::AntigravityCli) {
         paths.extend(
             t3_antigravity_acp_scan_roots(Path::new(home_dir), use_env_roots)
+                .into_iter()
+                .map(|path| (ClientId::AntigravityCli, path)),
+        );
+        paths.extend(
+            orca_antigravity_session_roots(home_dir, use_env_roots)
                 .into_iter()
                 .map(|path| (ClientId::AntigravityCli, path)),
         );
@@ -2388,6 +2456,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::DevinCli
                 | ClientId::Grok
                 | ClientId::PrimeAgent
+                | ClientId::Mizar
         ) {
             continue;
         }
@@ -2395,6 +2464,41 @@ fn scan_all_clients_with_env_strategy_inner(
         let def = client_id.data();
         let path = def.resolve_path_with_env_strategy(home_dir, use_env_roots);
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, *client_id, path);
+    }
+
+    if enabled.contains(&ClientId::Mizar) {
+        // Mizar honors `MIZAR_SESSIONS_DIR` ahead of `${MIZAR_HOME:-~/.mizar}/sessions`,
+        // treating `none`/`off`/`memory`/empty as persistence disabled.
+        let mizar_root = if use_env_roots {
+            match std::env::var("MIZAR_SESSIONS_DIR") {
+                Ok(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty()
+                        || trimmed.eq_ignore_ascii_case("none")
+                        || trimmed.eq_ignore_ascii_case("off")
+                        || trimmed.eq_ignore_ascii_case("memory")
+                    {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                Err(_) => Some(
+                    ClientId::Mizar
+                        .data()
+                        .resolve_path_with_env_strategy(home_dir, true),
+                ),
+            }
+        } else {
+            Some(
+                ClientId::Mizar
+                    .data()
+                    .resolve_path_with_env_strategy(home_dir, false),
+            )
+        };
+        if let Some(root) = mizar_root {
+            push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Mizar, root);
+        }
     }
 
     if enabled.contains(&ClientId::Grok) {
@@ -2408,6 +2512,7 @@ fn scan_all_clients_with_env_strategy_inner(
         push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &grok_sessions);
     }
 
+    let mut extra_codex_roots = Vec::new();
     for (client_id, path) in extra_scan_paths_for(scanner_settings, &enabled_with_lookups) {
         warn_if_escapes_home(Path::new(home_dir), client_id, &path);
         if client_id == ClientId::Qoder
@@ -2417,7 +2522,9 @@ fn scan_all_clients_with_env_strategy_inner(
             extra_qoder_dbs.push(path);
             continue;
         }
-        if client_id == ClientId::DevinCli {
+        if client_id == ClientId::Codex {
+            extra_codex_roots.push(path);
+        } else if client_id == ClientId::DevinCli {
             devin_cli_roots.push(path);
         } else if client_id == ClientId::Grok {
             push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &path);
@@ -2429,7 +2536,13 @@ fn scan_all_clients_with_env_strategy_inner(
         }
     }
 
+    // Built-in Codex roots queue after the Codex home so a native rollout imported elsewhere keeps its provider.
+    let mut built_in_codex_roots: Vec<PathBuf> = Vec::new();
     for (client_id, path) in built_in_extra_scan_paths_for(home_dir, &enabled, use_env_roots) {
+        if client_id == ClientId::Codex {
+            built_in_codex_roots.push(path);
+            continue;
+        }
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
     }
 
@@ -2608,18 +2721,17 @@ fn scan_all_clients_with_env_strategy_inner(
     if use_env_roots {
         let extra_dirs_val = std::env::var("TOKENS_EXTRA_DIRS").unwrap_or_default();
         for (client_id, path) in parse_extra_dirs(&extra_dirs_val, &enabled_with_lookups) {
-            warn_if_escapes_home(Path::new(home_dir), client_id, &PathBuf::from(&path));
-            if client_id == ClientId::DevinCli {
-                devin_cli_roots.push(PathBuf::from(path));
+            let path = PathBuf::from(path);
+            warn_if_escapes_home(Path::new(home_dir), client_id, &path);
+            if client_id == ClientId::Codex {
+                extra_codex_roots.push(path);
+            } else if client_id == ClientId::DevinCli {
+                devin_cli_roots.push(path);
             } else if client_id == ClientId::Grok {
-                push_grok_dual_source_scan_tasks(
-                    &mut tasks,
-                    &mut seen_scan_roots,
-                    &PathBuf::from(path),
-                );
+                push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &path);
             } else {
                 if client_id == ClientId::OpenClaw {
-                    openclaw_agent_roots.push(PathBuf::from(&path));
+                    openclaw_agent_roots.push(path.clone());
                 }
                 push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
             }
@@ -2760,6 +2872,12 @@ fn scan_all_clients_with_env_strategy_inner(
             codex_archived_path,
         );
 
+        // Manual roots can contain native rollouts copied by Cindy.
+        // Register them after native sessions and archives for attribution.
+        for path in extra_codex_roots {
+            push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Codex, path);
+        }
+
         // Codex headless: <headless_root>/codex/*.jsonl
         for root in &headless_roots {
             push_unique_scan_task(
@@ -2769,6 +2887,10 @@ fn scan_all_clients_with_env_strategy_inner(
                 root.join("codex"),
             );
         }
+    }
+
+    for path in built_in_codex_roots {
+        push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Codex, path);
     }
 
     if enabled.contains(&ClientId::Mcode) {
@@ -4130,6 +4252,72 @@ mod tests {
                 "session.v3.jsonl",
             ]
         );
+    }
+
+    #[test]
+    fn test_scan_directory_mizar_session_jsonl() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+
+        let bucket = path.join("-tmp-demo");
+        fs::create_dir_all(&bucket).unwrap();
+        File::create(bucket.join("20261213T080000Z_sess-a.jsonl")).unwrap();
+        File::create(bucket.join("20261213T080100Z_sess-b.jsonl")).unwrap();
+        File::create(bucket.join(".mizar-write-probe-1.tmp")).unwrap();
+
+        // Sibling `blobs/` stores externalized images and must never be scanned.
+        let blobs = path.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        File::create(blobs.join("ignored.jsonl")).unwrap();
+
+        let files = scan_directory(path.to_str().unwrap(), "mizar-session-jsonl");
+        let names: Vec<&str> = files
+            .iter()
+            .filter_map(|file| file.file_name().and_then(|name| name.to_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "20261213T080000Z_sess-a.jsonl",
+                "20261213T080100Z_sess-b.jsonl",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_scan_directory_freehand_session_json() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+
+        let session = path.join("20261211-141354-406d54");
+        fs::create_dir_all(session.join(".state")).unwrap();
+        File::create(session.join("session.json")).unwrap();
+        File::create(session.join("config.json")).unwrap();
+        File::create(session.join(".state").join("meta.json")).unwrap();
+
+        // Nested state files must not be picked up as sessions.
+        fs::create_dir_all(path.join("nested").join("session.json")).unwrap();
+        File::create(
+            path.join("nested")
+                .join("session.json")
+                .join("session.json"),
+        )
+        .unwrap();
+
+        let files = scan_directory(path.to_str().unwrap(), "freehand-session-json");
+        assert_eq!(files, vec![session.join("session.json")]);
+
+        // Pointing the scan root directly at one session directory also works.
+        let direct = scan_directory(session.to_str().unwrap(), "freehand-session-json");
+        assert_eq!(direct, vec![session.join("session.json")]);
+
+        // A Freehand home passed as the scan root still finds `sessions/<id>`.
+        let home = TempDir::new().unwrap();
+        let nested = home.path().join("sessions").join("nested-session");
+        fs::create_dir_all(&nested).unwrap();
+        File::create(nested.join("session.json")).unwrap();
+        let files = scan_directory(home.path().to_str().unwrap(), "freehand-session-json");
+        assert_eq!(files, vec![nested.join("session.json")]);
     }
 
     #[test]
@@ -10171,5 +10359,74 @@ mod tests {
             result.get(ClientId::AntigravityCli),
             &vec![cli_db, db_a, db_b]
         );
+    }
+
+    fn orca_agy_sessions_root(home: &Path) -> PathBuf {
+        let app_data = PathRoot::AppData.resolve_with_env_strategy(home.to_str().unwrap(), false);
+        join_native_path(Path::new(&app_data), "orca/agy-sessions")
+    }
+
+    #[test]
+    fn orca_antigravity_sessions_are_discovered_sorted_and_filtered() {
+        let home = TempDir::new().unwrap();
+        let sessions = orca_agy_sessions_root(home.path());
+        // Created in reverse order so a sorted result proves ordering does not
+        // come from read_dir.
+        let session_b = sessions.join("b2c3d4").join("conversations");
+        let session_a = sessions.join("a1b2c3").join("conversations");
+        for dir in [&session_b, &session_a] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // A session with only `brain/`, and a non-directory entry, must be
+        // skipped.
+        fs::create_dir_all(sessions.join("c3d4e5/brain")).unwrap();
+        fs::write(sessions.join("not-a-session"), b"x").unwrap();
+
+        let enabled = HashSet::from([ClientId::AntigravityCli]);
+        let roots: Vec<PathBuf> =
+            built_in_extra_scan_paths_for(home.path().to_str().unwrap(), &enabled, false)
+                .into_iter()
+                .filter(|(client_id, _)| *client_id == ClientId::AntigravityCli)
+                .map(|(_, path)| path)
+                .collect();
+        assert_eq!(
+            roots
+                .iter()
+                .map(|path| path.as_os_str())
+                .collect::<Vec<_>>(),
+            vec![session_a.as_os_str(), session_b.as_os_str()]
+        );
+
+        let claude_only = HashSet::from([ClientId::Claude]);
+        assert!(
+            built_in_extra_scan_paths_for(home.path().to_str().unwrap(), &claude_only, false)
+                .iter()
+                .all(|(client_id, _)| *client_id != ClientId::AntigravityCli),
+            "Orca roots must not be scanned when antigravity-cli is disabled"
+        );
+    }
+
+    #[test]
+    fn scan_discovers_orca_antigravity_session_databases() {
+        let home = TempDir::new().unwrap();
+        let session = orca_agy_sessions_root(home.path()).join("a1b2c3");
+        let conversations = session.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let db = conversations.join("session-orca.db");
+        // A synthetic SQLite database in the shape the parser reads.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE gen_metadata (idx integer, data blob, size integer);")
+            .unwrap();
+        // A database under `brain/` is not a conversation store.
+        let brain = session.join("brain/conv-1");
+        fs::create_dir_all(&brain).unwrap();
+        fs::write(brain.join("other.db"), b"").unwrap();
+
+        let result = scan_all_clients_with_env_strategy(
+            home.path().to_str().unwrap(),
+            &["antigravity-cli".to_string()],
+            false,
+        );
+        assert_eq!(result.get(ClientId::AntigravityCli), &vec![db]);
     }
 }

@@ -32,21 +32,42 @@ fn is_conversation_db(path: &Path) -> bool {
 /// token counts. Otherwise, prefer the cache to an incomplete database scan;
 /// combining their usage could double count responses whose IDs differ.
 /// Matching cache responses can still date database rows missing a turn time.
-pub fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
+type GenerationRows = Vec<(UnifiedMessage, bool, Option<i64>)>;
+pub(crate) type ConversationRows = (bool, GenerationRows);
+
+pub(crate) fn scan_conversation(
+    path: &Path,
+) -> (super::antigravity_cli::ConversationRead, GenerationRows) {
+    let mut rows = Vec::new();
+    let read = super::antigravity_cli::scan_antigravity_conversation_db(
+        path,
+        "antigravity",
+        &mut |message, has_turn_timestamp, gen_idx| {
+            rows.push((message, has_turn_timestamp, gen_idx));
+        },
+    );
+    (read, rows)
+}
+
+#[cfg(test)]
+fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
+    merge_antigravity_sources(paths, |path| {
+        let (read, rows) = scan_conversation(path);
+        (read.usage_complete, rows)
+    })
+}
+
+pub(crate) fn merge_antigravity_sources(
+    paths: &[PathBuf],
+    scan: impl Fn(&Path) -> ConversationRows + Sync,
+) -> Vec<UnifiedMessage> {
     let (db_paths, cache_paths): (Vec<&PathBuf>, Vec<&PathBuf>) =
         paths.iter().partition(|path| is_conversation_db(path));
 
     let db_scans: Vec<_> = db_paths
         .par_iter()
         .map(|path| {
-            let mut rows = Vec::new();
-            let complete = super::antigravity_cli::scan_antigravity_conversation_db(
-                path,
-                "antigravity",
-                &mut |message, has_turn_timestamp, gen_idx| {
-                    rows.push((message, has_turn_timestamp, gen_idx))
-                },
-            );
+            let (complete, rows) = scan(path);
             (path.file_stem(), complete, rows)
         })
         .collect();
@@ -62,7 +83,8 @@ pub fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
         .iter()
         .filter(|(_, complete, _)| *complete)
         .filter_map(|(_, _, rows)| {
-            rows.first().map(|(message, _, _)| message.session_id.clone())
+            rows.first()
+                .map(|(message, _, _)| message.session_id.clone())
         })
         .collect();
 
@@ -474,9 +496,8 @@ mod tests {
         let cache = dir.path().join("mtime.jsonl");
         write_conversation(&db, &[build_row(Some("gemini-3-flash-a"), None, "turn")]);
         write_cache(&cache, "mtime", &[("turn", CACHE_TIME)]);
-        let mtime = std::fs::FileTimes::new().set_modified(
-            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_711_400_000),
-        );
+        let mtime = std::fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_711_400_000));
         std::fs::OpenOptions::new()
             .write(true)
             .open(&db)

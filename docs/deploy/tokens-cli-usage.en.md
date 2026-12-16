@@ -197,8 +197,12 @@ Your existing PowerShell `$PROFILE` function continues to apply automatically â€
 tokens submit
 ```
 
-Running `tokens submit` automatically supersedes corrected Antigravity, OpenCode, and Codex history. If you were affected by WorkBuddy duplicate-session inflation or OpenCode full-day zeroing, run a full replacement once:
+Running `tokens submit` automatically supersedes corrected Antigravity, OpenCode, and Codex history. A normal resubmit keeps the stored count when a scan at the same parser revision reports fewer tokens.
+
+If a previous submission counted a Cindy copy of a Codex rollout twice, run a scoped replacement on the same device after checking that its local logs cover every day you want to replace. For example:
 
 ```bash
-tokens submit --replace
+tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace
 ```
+
+Dates are inclusive. **If a date in that window has no local Codex usage, replacement removes the deviceâ€™s previously submitted Codex usage for that date.** Other clients, devices, and dates outside the window retain their history. For WorkBuddy or OpenCode corrections, select that client and the affected dates.

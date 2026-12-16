@@ -3,6 +3,7 @@
 mod aggregator;
 pub mod bucket_tz;
 mod cc_mirror;
+mod cindy;
 pub mod clients;
 pub mod fs_atomic;
 pub mod http;
@@ -2828,6 +2829,73 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::dsh::parse_dsh_file,
     );
 
+    // Keep the copied prefix in the per-file cache. Which copy counts
+    // depends on what other transcripts are available in this scan.
+    let mut mizar_messages = Vec::new();
+    parse_cached_lane(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        &mut mizar_messages,
+        ClientId::Mizar,
+        sessions::mizar::parse_mizar_file,
+    );
+    all_messages.extend(sessions::mizar::dedup_fork_copies(mizar_messages));
+
+    // Freehand (microsoft/FreeHand) session directories
+    // (`~/.freehand/sessions/<id>/session.json`). The parse also reads the
+    // session's `config.json`, `.state/meta.json`, and the sibling per-call
+    // trace under `trace/<id>/`, so the fingerprint watches all of them: a
+    // trace-only append (the usual case after a model call) must invalidate
+    // the cached parse even though `session.json` itself never changes.
+    let freehand_paths = scan_result.get(ClientId::Freehand);
+    let freehand_outcomes: Vec<CachedParseOutcome> = freehand_paths
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Freehand),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_freehand_path_samples_only,
+                sessions::freehand::parse_freehand_session,
+            )
+        })
+        .collect();
+    for outcome in freehand_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
+    // Vibe's metadata is stable while journals grow and generations rotate.
+    let mut vibe_paths: Vec<_> = scan_result.get(ClientId::Vibe).iter().collect();
+    // Break ties between copies with identical timestamp evidence consistently.
+    vibe_paths.sort_unstable();
+    let vibe_outcomes: Vec<_> = vibe_paths
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Vibe),
+                path,
+                &source_cache,
+                None,
+                message_cache::SourceFingerprint::check_vibe_path_samples_only,
+                sessions::vibe::parse_vibe_session,
+            )
+        })
+        .collect();
+    let vibe_messages = vibe_outcomes.into_iter().flat_map(|outcome| {
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+        outcome.messages
+    });
+    let mut merged_vibe_messages = sessions::vibe::dedup_session_copies(vibe_messages);
+    apply_pricing_to_messages(&mut merged_vibe_messages, pricing);
+    all_messages.extend(merged_vibe_messages);
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so
@@ -3240,31 +3308,119 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // Sync-cache JSONL and on-disk conversation databases are merged (and
-    // de-duplicated per session) by `parse_antigravity_sources`.
-    let antigravity_messages: Vec<UnifiedMessage> =
-        sessions::antigravity::parse_antigravity_sources(scan_result.get(ClientId::Antigravity))
-            .into_iter()
-            .map(|mut msg| {
-                apply_pricing_if_available(&mut msg, pricing);
-                msg
-            })
-            .collect();
-    all_messages.extend(antigravity_messages);
+    // de-duplicated per session) by `merge_antigravity_sources`.
+    let identity = message_cache::CacheIdentity::for_client(ClientId::Antigravity);
+    let new_entries = std::sync::Mutex::new(Vec::new());
+    let invalidated_paths = std::sync::Mutex::new(Vec::new());
+    let antigravity_messages = sessions::antigravity::merge_antigravity_sources(
+        scan_result.get(ClientId::Antigravity),
+        |path| {
+            let cached = source_cache.take(identity, path);
+            let fingerprint = match message_cache::SourceFingerprint::check_sqlite_path(
+                path,
+                cached.as_ref().map(|entry| &entry.fingerprint),
+            ) {
+                Some(message_cache::FingerprintStatus::Unchanged) => {
+                    let entry = cached.expect("an unchanged source has an entry");
+                    let mut fallback = entry.fallback_timestamp_indices.into_iter().peekable();
+                    let rows = entry
+                        .messages
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, message)| {
+                            let has_turn_timestamp = fallback.next_if_eq(&idx).is_none();
+                            (message, has_turn_timestamp, None)
+                        })
+                        .collect();
+                    return (true, rows);
+                }
+                Some(message_cache::FingerprintStatus::Changed(fingerprint)) => Some(fingerprint),
+                None => None,
+            };
+            let (read, rows) = sessions::antigravity::scan_conversation(path);
+            // Partial reads and rows that need a generation index still use
+            // the live scan. Fallback timestamp indices fit the existing cache.
+            if let Some(fingerprint) = fingerprint.filter(|_| {
+                read.cacheable()
+                    && !rows.is_empty()
+                    && rows
+                        .iter()
+                        .all(|(message, _, idx)| message.dedup_key.is_some() || idx.is_none())
+            }) {
+                let messages = rows.iter().map(|(message, _, _)| message.clone()).collect();
+                let fallback_indices = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (_, has_turn_timestamp, _))| {
+                        (!has_turn_timestamp).then_some(idx)
+                    })
+                    .collect();
+                new_entries.lock().expect("cache entries lock").push(
+                    message_cache::CachedSourceEntry::new(
+                        identity,
+                        path,
+                        fingerprint,
+                        messages,
+                        fallback_indices,
+                        None,
+                    ),
+                );
+            }
+            if !read.cacheable() && cached.is_some() {
+                invalidated_paths
+                    .lock()
+                    .expect("cache invalidations lock")
+                    .push(path.to_path_buf());
+            }
+            (read.usage_complete, rows)
+        },
+    );
+    for path in invalidated_paths
+        .into_inner()
+        .expect("cache invalidations lock")
+    {
+        source_cache.remove(identity, &path);
+    }
+    for entry in new_entries.into_inner().expect("cache entries lock") {
+        source_cache.insert(entry);
+    }
+    all_messages.extend(antigravity_messages.into_iter().map(|mut message| {
+        apply_pricing_if_available(&mut message, pricing);
+        message
+    }));
 
-    let antigravity_cli_messages: Vec<UnifiedMessage> = scan_result
-        .get(ClientId::AntigravityCli)
+    let antigravity_cli_paths = scan_result.get(ClientId::AntigravityCli);
+    let identity = message_cache::CacheIdentity::for_client(ClientId::AntigravityCli);
+    let antigravity_cli_outcomes: Vec<CachedParseOutcome> = antigravity_cli_paths
         .par_iter()
-        .flat_map(|path| {
-            sessions::antigravity_cli::parse_antigravity_cli_file(path)
-                .into_iter()
-                .map(|mut msg| {
-                    apply_pricing_if_available(&mut msg, pricing);
-                    msg
-                })
-                .collect::<Vec<_>>()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint_and_policy(
+                identity,
+                path,
+                &source_cache,
+                pricing,
+                HistoryRetention::LiveFileOnly,
+                message_cache::SourceFingerprint::check_sqlite_path,
+                |path, _| {
+                    let mut messages = Vec::new();
+                    let read = sessions::antigravity_cli::scan_antigravity_conversation_db(
+                        path,
+                        "antigravity-cli",
+                        &mut |message, _, _| messages.push(message),
+                    );
+                    (messages, read.cacheable())
+                },
+            )
         })
         .collect();
-    all_messages.extend(antigravity_cli_messages);
+    for (path, outcome) in antigravity_cli_paths.iter().zip(antigravity_cli_outcomes) {
+        all_messages.extend(outcome.messages);
+        if outcome.invalidate_cache {
+            source_cache.remove(identity, path);
+        } else if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
 
     // Trae API dump uses exact dollar_float totals, so pricing lookup is not needed.
     let trae_messages: Vec<UnifiedMessage> = scan_result
@@ -5250,6 +5406,263 @@ mod tests {
             1,
             "warm cache hit must not invoke the Cursor parser again"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_antigravity_conversation_databases_use_the_source_cache() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+
+        let desktop_dir = source_home.path().join(".gemini/antigravity/conversations");
+        let cli_dir = std::path::PathBuf::from(
+            ClientId::AntigravityCli
+                .data()
+                .resolve_path_with_env_strategy(home, false),
+        );
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let desktop_db = desktop_dir.join("desktop.db");
+        let cli_db = cli_dir.join("cli.db");
+        write_conversation(
+            &desktop_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-desktop")],
+        );
+        write_conversation(
+            &cli_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-cli")],
+        );
+
+        let clients = ["antigravity".to_string(), "antigravity-cli".to_string()];
+        let cold = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(cold.len(), 2);
+
+        let persisted = message_cache::SourceMessageCache::load();
+        for (client, db) in [
+            (ClientId::Antigravity, &desktop_db),
+            (ClientId::AntigravityCli, &cli_db),
+        ] {
+            assert!(
+                persisted
+                    .get(message_cache::CacheIdentity::for_client(client), db)
+                    .is_some(),
+                "a cold scan should cache {}",
+                db.display()
+            );
+        }
+
+        let warm = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(warm, cold);
+
+        // A new generation rewrites the database; the cached entry must not
+        // hide it.
+        let conn = rusqlite::Connection::open(&desktop_db).unwrap();
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?1, 0)",
+            rusqlite::params![build_row(Some("gemini-3-flash-a"), None, "resp-desktop-2")],
+        )
+        .unwrap();
+        drop(conn);
+        let refreshed = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(refreshed.len(), 3);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn incomplete_antigravity_cli_scan_uses_readable_rows_without_caching_them() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+        let client = ClientId::AntigravityCli;
+        let directory = client.data().resolve_path_with_env_strategy(home, false);
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = std::path::Path::new(&directory).join("partial.db");
+        write_conversation(
+            &db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-readable")],
+        );
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("INSERT INTO gen_metadata VALUES (1, NULL, 0)", [])
+            .unwrap();
+        drop(conn);
+
+        let messages = parse_all_messages_with_pricing(home, &[client.as_str().to_string()], None);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            message_cache::SourceMessageCache::load()
+                .get(message_cache::CacheIdentity::for_client(client), &db)
+                .is_none(),
+            "a partial read must be retried on the next scan"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_freehand_empty_trace_changes_warm_scan() {
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let base = source.path().join(".freehand");
+        let session = base.join("sessions/20261211-141354-406d54");
+        let trace = base.join("trace/20261211-141354-406d54");
+        std::fs::create_dir_all(session.join(".state")).unwrap();
+        std::fs::write(session.join("session.json"), r#"{"created":1796083200.0}"#).unwrap();
+        std::fs::write(
+            session.join(".state/meta.json"),
+            r#"{"model_calls":1,"input_tokens":100,"output_tokens":10}"#,
+        )
+        .unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing(
+                source.path().to_str().unwrap(),
+                &["freehand".into()],
+                None,
+            )
+        };
+        assert_eq!(scan()[0].tokens.total(), 110);
+        std::fs::create_dir_all(&trace).unwrap();
+        assert!(scan().is_empty());
+        assert!(scan().is_empty());
+        std::fs::remove_dir(trace).unwrap();
+        assert_eq!(scan()[0].tokens.total(), 110);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_mizar_deduplicates_only_copy_lineage_and_keeps_orphaned_prefix() {
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let root = source.path().join(".mizar/sessions/repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let inherited = r#"{"record":"entry","seq":3,"ts":1797120005000,"event":{"type":"assistant","usage":{"inputTokens":100,"outputTokens":5}}}"#;
+        let own = r#"{"record":"entry","seq":5,"ts":1797120608000,"event":{"type":"assistant","usage":{"inputTokens":10,"outputTokens":5}}}"#;
+        let parent = root.join("20261213T080000Z_parent.jsonl");
+        for (path, header, usage) in [
+            (
+                parent.clone(),
+                r#"{"record":"session","id":"parent"}"#,
+                inherited.to_string(),
+            ),
+            (
+                root.join("20261213T075000Z_child.jsonl"),
+                r#"{"record":"session","id":"child","parentId":"parent","forkSeq":3}"#,
+                format!("{inherited}\n{own}"),
+            ),
+            (
+                root.join("20261213T090000Z_independent.jsonl"),
+                r#"{"record":"session","id":"independent"}"#,
+                inherited.to_string(),
+            ),
+        ] {
+            std::fs::write(path, format!("{header}\n{usage}\n")).unwrap();
+        }
+        let scan = || {
+            parse_all_messages_with_pricing(
+                source.path().to_str().unwrap(),
+                &["mizar".into()],
+                None,
+            )
+        };
+        for _ in 0..2 {
+            let messages = scan();
+            assert_eq!(
+                messages.iter().map(|row| row.tokens.total()).sum::<i64>(),
+                225
+            );
+            assert!(messages.iter().any(|row| row.session_id == "parent"));
+            assert!(messages.iter().any(|row| row.session_id == "independent"));
+        }
+        std::fs::remove_file(parent).unwrap();
+        let messages = scan();
+        assert_eq!(
+            messages.iter().map(|row| row.tokens.total()).sum::<i64>(),
+            225
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|row| row.session_id == "child")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_antigravity_optional_date_sources_control_cache_completeness() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache = tempfile::TempDir::new().unwrap();
+        let source = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let home = source.path().to_str().unwrap();
+        for (client, directory) in [
+            (
+                ClientId::Antigravity,
+                source.path().join(".gemini/antigravity/conversations"),
+            ),
+            (
+                ClientId::AntigravityCli,
+                ClientId::AntigravityCli
+                    .data()
+                    .resolve_path_with_env_strategy(home, false)
+                    .into(),
+            ),
+        ] {
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("dates.db");
+            write_conversation(
+                &path,
+                &[build_row(Some("gemini-3-flash-a"), None, "resp-date")],
+            );
+            let scan_cache = || {
+                let messages =
+                    parse_all_messages_with_pricing(home, &[client.as_str().into()], None);
+                assert_eq!(messages.len(), 1);
+                let cached = message_cache::SourceMessageCache::load();
+                cached
+                    .get(message_cache::CacheIdentity::for_client(client), &path)
+                    .is_some()
+            };
+            let exec = |sql| {
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute_batch(sql)
+                    .unwrap()
+            };
+            exec("DROP TABLE IF EXISTS steps; DROP TABLE IF EXISTS trajectory_metadata_blob;");
+            assert!(
+                scan_cache(),
+                "a database without optional tables is complete"
+            );
+            exec("CREATE TABLE steps(step_type INTEGER, metadata BLOB); INSERT INTO steps VALUES (15, 42);");
+            assert!(!scan_cache(), "row decode failure in steps is not complete");
+            exec("DROP TABLE steps; CREATE TABLE steps(unexpected BLOB);");
+            assert!(
+                !scan_cache(),
+                "an unreadable steps query is not a missing table"
+            );
+            exec("DROP TABLE steps; CREATE TABLE trajectory_metadata_blob(data BLOB); INSERT INTO trajectory_metadata_blob VALUES (NULL);");
+            assert!(
+                !scan_cache(),
+                "row decode failure in trajectory metadata is not complete"
+            );
+            exec("DROP TABLE trajectory_metadata_blob; CREATE TABLE trajectory_metadata_blob(unexpected BLOB);");
+            assert!(
+                !scan_cache(),
+                "an unreadable trajectory query is not a missing table"
+            );
+            exec("DROP TABLE trajectory_metadata_blob;");
+            assert!(scan_cache(), "a complete scan can be cached again");
+        }
     }
 
     #[test]
@@ -13868,6 +14281,496 @@ mod tests {
                 .unwrap();
             assert_usage(&unified);
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_turn_copied_across_cindy_accounts_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let turn = r#"{"type":"assistant","timestamp":"2026-12-09T10:00:00.000Z","requestId":"req_cindy","message":{"id":"msg_cindy","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}
+"#;
+        for account in [
+            ".claude-cindy-a11525958c26-4e369939-768c-4b82-b11d-da99f2565224",
+            ".claude-cindy-a11525958c26-b52ca784-8d15-4f51-92e8-17e7eb9fe536",
+        ] {
+            let project_dir = source_home.path().join(account).join("projects/C--work");
+            std::fs::create_dir_all(&project_dir).unwrap();
+            std::fs::write(project_dir.join("session.jsonl"), turn).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["claude".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "claude");
+        assert_eq!(messages[0].tokens.output, 50);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_codex_rollout_imported_into_cindy_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let mut env = crate::paths::test_env::EnvGuard::capture(&[
+            "CODEX_HOME",
+            "TOKENS_EXTRA_DIRS",
+            "TOKENS_HEADLESS_DIR",
+            "XDG_CONFIG_HOME",
+        ]);
+        for key in ["CODEX_HOME", "TOKENS_HEADLESS_DIR", "XDG_CONFIG_HOME"] {
+            env.remove(key);
+        }
+        let source_home = tempfile::TempDir::new().unwrap();
+        let mut cache_env = redirect_cache_home(cache_home.path());
+        let rollout = |provider: &str, id: &str| {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{id}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33},"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("\n")
+        };
+        let name = "rollout-2026-12-01T08-00-00-01a24335-1f97-7f11-8275-c5504d66cebc.jsonl";
+        let app_data = crate::clients::PathRoot::AppData
+            .resolve_with_env_strategy(source_home.path().to_str().unwrap(), false);
+        for (codex_home, provider) in [
+            (source_home.path().join(".codex"), "openai"),
+            (
+                std::path::PathBuf::from(&app_data).join("CindyGlobal/codex-home"),
+                "cindy_gateway",
+            ),
+            (
+                source_home.path().join(".codex/sessions/duplicate"),
+                "azure",
+            ),
+        ] {
+            let sessions = if provider == "azure" {
+                codex_home
+            } else {
+                codex_home.join("sessions/2026/12/01")
+            };
+            std::fs::create_dir_all(&sessions).unwrap();
+            std::fs::write(
+                sessions.join(name),
+                rollout(provider, "01a24335-1f97-7f11-8275-c5504d66cebc"),
+            )
+            .unwrap();
+        }
+
+        let cindy = std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home/sessions");
+        let extra = source_home.path().join("custom-sessions");
+        std::fs::create_dir_all(&extra).unwrap();
+        let independent_id = "01a24335-1f97-7f11-8275-c5504d66cebf";
+        std::fs::write(
+            extra.join(format!(
+                "rollout-2026-12-01T08-00-00-{independent_id}.jsonl"
+            )),
+            rollout("azure", independent_id),
+        )
+        .unwrap();
+
+        let rates = [("openai/gpt-5.5", 0.001), ("azure/gpt-5.5", 0.002)]
+            .into_iter()
+            .map(|(key, rate)| {
+                (
+                    key.to_string(),
+                    pricing::ModelPricing {
+                        input_cost_per_token: Some(rate),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let pricing = pricing::PricingService::new(rates, HashMap::new());
+        let env_only = source_home.path().join("env-only");
+        std::fs::create_dir_all(&env_only).unwrap();
+        let env_id = "01a24335-1f97-7f11-8275-c5504d66ceca";
+        std::fs::write(
+            env_only.join(format!("rollout-2026-12-01T08-00-00-{env_id}.jsonl")),
+            rollout("azure", env_id),
+        )
+        .unwrap();
+
+        let home = source_home.path().to_str().unwrap();
+        let roots = [cindy.clone(), extra.clone(), env_only];
+        let live = source_home
+            .path()
+            .join(".codex/sessions/2026/12/01")
+            .join(name);
+        let archive = source_home.path().join(".codex/archived_sessions");
+        std::fs::create_dir_all(&archive).unwrap();
+        for indexes in [[0, 1, 2], [2, 1, 0]] {
+            let cold_cache = tempfile::TempDir::new().unwrap();
+            point_cache_home(&mut cache_env, cold_cache.path());
+            cache_env.set("HOME", source_home.path());
+            let env_roots = indexes
+                .map(|i| format!("codex:{}", roots[i].display()))
+                .join(",");
+            env.set("TOKENS_EXTRA_DIRS", env_roots);
+            let mut configured = vec![cindy.clone(), extra.clone()];
+            if indexes[0] == 2 {
+                configured.reverse();
+                std::fs::rename(&live, archive.join(name)).unwrap();
+                let duplicate = source_home
+                    .path()
+                    .join(".codex/sessions/duplicate")
+                    .join(name);
+                std::fs::rename(duplicate, extra.join(name)).unwrap();
+            }
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [("codex".into(), configured)].into(),
+                ..Default::default()
+            };
+            for use_env in [true, true, false] {
+                let messages = parse_all_messages_with_pricing_with_env_strategy(
+                    home,
+                    &["codex".into()],
+                    Some(&pricing),
+                    use_env,
+                    &settings,
+                );
+                assert_eq!(messages.len(), if use_env { 3 } else { 2 });
+                let providers: Vec<_> = messages
+                    .iter()
+                    .map(|row| row.provider_id.as_str())
+                    .collect();
+                let native = messages
+                    .iter()
+                    .find(|row| row.provider_id == "openai")
+                    .unwrap_or_else(|| panic!("expected native openai, got {providers:?}"));
+                assert_eq!(native.tokens.total(), 33);
+                assert!((native.cost - 0.030).abs() < 1e-10, "{}", native.cost);
+                let independent: Vec<_> = messages
+                    .iter()
+                    .filter(|row| row.provider_id == "azure")
+                    .collect();
+                assert_eq!(independent.len(), if use_env { 2 } else { 1 });
+                for row in independent {
+                    assert_ne!(native.session_id, row.session_id);
+                    assert_eq!(row.tokens.total(), 33);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_vibe_merges_cross_root_copies_by_session_and_record_with_cached_dates() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let mut cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path();
+        let original = home.join("z-source");
+        let archive = home.join("a-archive");
+        let write_session = |root: &std::path::Path,
+                             folder: &str,
+                             id: Option<&str>,
+                             hashes: &[Option<&str>]| {
+            let session = root.join(folder);
+            std::fs::create_dir_all(session.join("journal")).unwrap();
+            std::fs::write(
+                session.join("meta.json"),
+                serde_json::json!({"session_id": id, "start_time": "2026-12-01T10:00:00Z"})
+                    .to_string(),
+            )
+            .unwrap();
+            let rows = hashes.iter().map(|hash| {
+                serde_json::json!({
+                    "type": "action_result", "record_sha256": hash,
+                    "payload": {"result": {"result": {"usage": {"input_tokens": 100, "output_tokens": 10}}}}
+                }).to_string()
+            }).collect::<Vec<_>>();
+            std::fs::write(session.join("journal/1.jsonl"), rows.join("\n")).unwrap();
+            session
+        };
+        let manifest = write_session(&original, "primary", Some("main"), &[Some("shared")])
+            .join("generations/1/manifest.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        write_session(&archive, "copy", Some("main"), &[Some("shared")]);
+
+        let scan = |roots: &[&std::path::PathBuf]| {
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [(
+                    "vibe".into(),
+                    roots.iter().map(|root| (*root).clone()).collect(),
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let mut rows = parse_all_messages_with_pricing_with_env_strategy(
+                home.to_str().unwrap(),
+                &["vibe".into()],
+                None,
+                false,
+                &settings,
+            )
+            .into_iter()
+            .map(|row| (row.session_id, row.date, row.tokens.total()))
+            .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let row = |id: &str, day: &str| (id.to_string(), day.to_string(), 110);
+        let write_manifest = || {
+            std::fs::write(
+            &manifest,
+            r#"{"created_at":"2026-12-02T12:00:00Z","recovery_journal_segment":{"path":"journal/1.jsonl"}}"#,
+        ).unwrap()
+        };
+
+        write_manifest();
+        assert_eq!(scan(&[&archive, &original]), [row("main", "2026-12-02")]);
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+        assert_eq!(scan(&[&archive]), [row("main", "2026-12-01")]);
+
+        let cache = message_cache::SourceMessageCache::load();
+        let identity = message_cache::CacheIdentity::for_client(ClientId::Vibe);
+        assert!(cache
+            .get(identity, &original.join("primary/meta.json"))
+            .is_some());
+        assert!(cache
+            .get(identity, &archive.join("copy/meta.json"))
+            .is_some());
+
+        std::fs::remove_file(&manifest).unwrap();
+        assert_eq!(scan(&[&archive, &original]), [row("main", "2026-12-01")]);
+        write_manifest();
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+
+        // Hold time order constant while reversing which candidate has evidence.
+        std::fs::write(
+            original.join("primary/meta.json"),
+            r#"{"session_id":"main","start_time":"2026-12-03T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let archive_manifest = archive.join("copy/generations/1/manifest.json");
+        std::fs::create_dir_all(archive_manifest.parent().unwrap()).unwrap();
+        std::fs::rename(&manifest, &archive_manifest).unwrap();
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+
+        write_session(
+            &archive,
+            "copy",
+            Some("main"),
+            &[Some("shared"), Some("other"), None],
+        );
+        write_session(&original, "primary", Some("main"), &[Some("shared"), None]);
+        write_session(
+            &archive,
+            "independent",
+            Some("different"),
+            &[Some("shared")],
+        );
+        for root in [&original, &archive] {
+            write_session(root, "anonymous", None, &[Some("shared")]);
+        }
+        let mut expected = [
+            row("main", "2026-12-01"),
+            row("main", "2026-12-02"),
+            row("main", "2026-12-02"),
+            row("main", "2026-12-02"),
+            row("different", "2026-12-01"),
+            row("anonymous", "2026-12-01"),
+            row("anonymous", "2026-12-01"),
+        ];
+        expected.sort();
+        assert_eq!(scan(&[&archive, &original]), expected);
+
+        let fresh_cache = tempfile::TempDir::new().unwrap();
+        point_cache_home(&mut cache_env, fresh_cache.path());
+        assert_eq!(scan(&[&original, &archive]), expected);
+    }
+
+    #[test]
+    #[serial]
+    fn vibe_prices_duplicate_usage_from_attribution_independent_of_manifest_date() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let mut cache_env = redirect_cache_home(cache_home.path());
+        let original = home.path().join("z-original");
+        let archive = home.path().join("a-archive");
+        let write = |root: &Path, session: &str, config: serde_json::Value, dated: bool| {
+            let dir = root.join(session);
+            std::fs::create_dir_all(dir.join("journal")).unwrap();
+            std::fs::write(
+                dir.join("meta.json"),
+                serde_json::json!({
+                    "session_id": session, "start_time": "2026-12-01T10:00:00Z", "config": config,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("journal/1.jsonl"),
+                r#"{"type":"action_result","record_sha256":"shared-hash","payload":{"result":{"result":{"usage":{"input_tokens":100,"output_tokens":10}}}}}"#,
+            )
+            .unwrap();
+            if dated {
+                std::fs::create_dir_all(dir.join("generations/1")).unwrap();
+                std::fs::write(dir.join("generations/1/manifest.json"),
+                    r#"{"created_at":"2026-12-02T10:00:00Z","recovery_journal_segment":{"path":"journal/1.jsonl"}}"#).unwrap();
+            }
+        };
+        let gpt = || serde_json::json!({"model_name":"gpt-5"});
+        write(&original, "same", gpt(), false);
+        write(
+            &archive,
+            "same",
+            serde_json::json!({"active_model":"private-alias"}),
+            true,
+        );
+        let price = pricing::PricingService::new(
+            [
+                ("openai/gpt-5", 0.00000125, 0.000010),
+                ("azure/gpt-5", 0.0000025, 0.000020),
+            ]
+            .into_iter()
+            .map(|(model, input, output)| {
+                (
+                    model.to_string(),
+                    pricing::ModelPricing {
+                        input_cost_per_token: Some(input),
+                        output_cost_per_token: Some(output),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+            HashMap::new(),
+        );
+        let scan = |roots: &[&std::path::PathBuf]| {
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [(
+                    "vibe".into(),
+                    roots.iter().map(|path| (*path).clone()).collect(),
+                )]
+                .into(),
+                ..Default::default()
+            };
+            parse_all_messages_with_pricing_with_env_strategy(
+                home.path().to_str().unwrap(),
+                &["vibe".into()],
+                Some(&price),
+                false,
+                &settings,
+            )
+        };
+        let check = |row: &UnifiedMessage, day: &str, model: &str, provider: &str, cost: f64| {
+            assert_eq!(
+                (
+                    row.date.as_str(),
+                    row.model_id.as_str(),
+                    row.provider_id.as_str()
+                ),
+                (day, model, provider)
+            );
+            assert_eq!(row.tokens.total(), 110);
+            assert!((row.cost - cost).abs() < 1e-12, "{} != {cost}", row.cost);
+        };
+        let check_shared = |roots: &[&std::path::PathBuf]| {
+            let messages = scan(roots);
+            assert_eq!(messages.len(), 1);
+            check(&messages[0], "2026-12-02", "gpt-5", "openai", 0.000225);
+        };
+        check_shared(&[&archive, &original]);
+        check_shared(&[&original, &archive]);
+
+        let mixed_cache = tempfile::TempDir::new().unwrap();
+        point_cache_home(&mut cache_env, mixed_cache.path());
+        let only_original = scan(&[&original]);
+        check(&only_original[0], "2026-12-01", "gpt-5", "openai", 0.000225);
+        check_shared(&[&original, &archive]);
+        let parked_original = home.path().join("parked-original");
+        std::fs::rename(&original, &parked_original).unwrap();
+        let only_archive = scan(&[&original, &archive]);
+        assert_eq!(only_archive.len(), 1);
+        check(&only_archive[0], "2026-12-02", "unknown", "unknown", 0.0);
+        std::fs::rename(&parked_original, &original).unwrap();
+        check_shared(&[&archive, &original]);
+
+        write(&original, "missing-model", gpt(), false);
+        write(
+            &archive,
+            "missing-model",
+            serde_json::json!({"provider":"azure"}),
+            true,
+        );
+        write(
+            &original,
+            "missing-provider",
+            serde_json::json!({"model_name":"local-r1","provider":"azure"}),
+            false,
+        );
+        write(
+            &archive,
+            "missing-provider",
+            serde_json::json!({"model_name":"local-r1"}),
+            true,
+        );
+        write(&original, "conflicting", gpt(), false);
+        write(
+            &archive,
+            "conflicting",
+            serde_json::json!({"model_name":"gpt-5","provider":"azure"}),
+            true,
+        );
+        write(&original, "unknown", serde_json::json!({}), false);
+        write(&archive, "unknown", serde_json::json!({}), true);
+        write(&archive, "independent", gpt(), false);
+        let messages = scan(&[&archive, &original]);
+        assert_eq!(messages.len(), 6);
+        for (id, day, model, provider, cost) in [
+            ("missing-model", "2026-12-02", "gpt-5", "openai", 0.000225),
+            ("missing-provider", "2026-12-02", "local-r1", "azure", 0.0),
+            ("conflicting", "2026-12-02", "gpt-5", "azure", 0.000450),
+            ("unknown", "2026-12-02", "unknown", "unknown", 0.0),
+            ("independent", "2026-12-01", "gpt-5", "openai", 0.000225),
+        ] {
+            check(
+                messages.iter().find(|row| row.session_id == id).unwrap(),
+                day,
+                model,
+                provider,
+                cost,
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_keeps_codex_last_usage_rows_from_different_providers() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let sessions = source_home.path().join(".codex/sessions/2026/12/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (thread, provider) in [("thread-openai", "openai"), ("thread-azure", "azure")] {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{thread}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            let content = [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("\n");
+            std::fs::write(sessions.join(format!("{thread}.jsonl")), content).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["codex".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 2);
     }
 
     #[test]
