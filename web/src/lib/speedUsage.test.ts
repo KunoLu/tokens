@@ -254,6 +254,70 @@ describe("model route metadata", () => {
     expect(submit(extra, unpriced, ordinary, route)).toEqual(extra);
   });
 
+  for (const topology of ["direct and route", "two routes", "shared route", "ordinary growth", "parts conflict", "cross-group conflict"] as const) {
+    test(`first legacy growth reconciles ${topology} without spending a shared row twice`, () => {
+      const a = contrib("codex", "group/a", 100, 20, 1, { cost: 0.8 });
+      const b = contrib("codex", "group/b", 40, 8, 1, { cost: 0.3 });
+      const direct = topology === "direct and route";
+      const shared = topology === "shared route";
+      const badParts = topology === "parts conflict" || topology === "cross-group conflict";
+      const crossGroup = topology === "cross-group conflict";
+      const ordinary = contrib("codex", "gpt-4", 10, 2, 1, { cost: 0.25 });
+      const ordinaryGrew = contrib("codex", "gpt-4", 20, 4, 2, { cost: 0.5 });
+      const fromBoth = {
+        ...contrib("codex", "gpt-5", 140, 28, 2, { cost: 1.2 }),
+        tokens: { input: 140, output: 28, cacheRead: 20, cacheWrite: 10, reasoning: 2 },
+        routes: direct ? ["group/a"] : ["group/a", "group/b"],
+      };
+      const previous = shared ? [
+        contrib("codex", "gpt-5", 100, 20, 1, { cost: 0.6, routes: ["group/a"] }),
+        contrib("codex", "gpt-5-mini", 40, 8, 1, { cost: 0.6, routes: ["group/a"] }),
+      ] : [fromBoth];
+      const sameUsage = shared
+        ? [{ ...fromBoth, modelId: "group/a", routes: undefined, cost: 1.1 }]
+        : [a, direct ? { ...b, modelId: "gpt-5" } : b];
+      const independent = [
+        contrib("codex", "auto/new-a", 30, 6, 1, { cost: 0.2 }),
+        contrib("codex", "auto/new-b", 20, 4, 1, { cost: 0.1 }),
+      ];
+      if (topology === "ordinary growth") {
+        previous.push({ ...ordinary, routes: [] });
+        sameUsage.push(ordinary);
+      }
+
+      if (crossGroup) {
+        const c = contrib("codex", "group/c", 50, 10, 1, { cost: 0.5 });
+        previous.push({ ...c, modelId: "gpt-5-mini", routes: ["group/c"] });
+        sameUsage.push({ ...c, tokens: { ...c.tokens, input: 49, output: 11 } });
+      }
+
+      const original = aggregate(previous);
+      const oldRows = [...sameUsage, ...independent].map((row) => {
+        if (topology === "ordinary growth" && row.modelId === "gpt-4") return ordinaryGrew;
+        if (!badParts || row.modelId !== "group/a") return row;
+        return { ...row, tokens: { ...row.tokens, input: 101, output: 19 } };
+      });
+      const merge = (stored: Record<string, ClientBreakdownData>, rows: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          JSON.parse(JSON.stringify(stored)), aggregate(rows), new Set(["codex"]),
+        ).merged;
+      const result = merge(original, oldRows);
+      const oldDay = aggregate(oldRows).codex;
+      expect(result.codex.tokens).toBe(oldDay.tokens);
+      expect(result.codex.messages).toBe(oldDay.messages);
+      expect(result.codex.cost).toBeCloseTo(
+        original.codex.cost + (badParts ? 0 : 0.3) + (topology === "ordinary growth" ? 0.25 : 0),
+        10,
+      );
+      for (const row of previous.filter((row) => row.modelId !== "gpt-4")) {
+        expect(result.codex.models[row.modelId]).toEqual(original.codex.models[row.modelId]);
+      }
+      expect(merge(result, [...oldRows].reverse())).toEqual(result);
+      expect(merge(original, [...oldRows].reverse())).toEqual(result);
+      if (!badParts) expect(merge(merge(original, sameUsage), oldRows)).toEqual(result);
+    });
+  }
+
   test("a new legacy quote at unchanged usage anchors only future growth", () => {
     const first = aggregate([routed(["auto/a"])]);
     const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };

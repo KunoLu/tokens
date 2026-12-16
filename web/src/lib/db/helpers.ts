@@ -363,8 +363,10 @@ export function applyAuthoritativeClientCoverage(
 const tokenParts = ["input", "output", "cacheRead", "cacheWrite", "reasoning"] as const;
 const usageCounts = ["tokens", "messages", ...tokenParts] as const;
 
-type LegacyCodexRow = Pick<ModelBreakdownData, (typeof usageCounts)[number]> & {
-  quotedCost?: number;
+type UsageCounts = Pick<ModelBreakdownData, (typeof usageCounts)[number]>;
+type LegacyCodexRow = UsageCounts & { quotedCost?: number };
+const emptyUsage: UsageCounts = {
+  tokens: 0, messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
 };
 
 function modelUsageDelta(next: LegacyCodexRow, previous?: LegacyCodexRow): LegacyCodexRow {
@@ -388,6 +390,79 @@ function legacyRowGrowthCost(next: ModelBreakdownData, prior: LegacyCodexRow | u
   return Math.max(0, next.cost - prior.quotedCost);
 }
 
+// A served model may aggregate direct traffic and several routes. If models
+// share a route, its legacy row can only cover the combined history once.
+function firstLegacyCodexBasis(
+  previous: [string, ModelBreakdownData][],
+  incoming: Record<string, ModelBreakdownData>,
+  basis: Map<string, LegacyCodexRow>,
+): LegacyCodexRow | undefined {
+  const modelsByKey = new Map<string, string[]>();
+  const keysByModel = new Map<string, string[]>();
+  const pending = new Map(previous);
+  for (const [modelId, model] of previous) {
+    const routes = new Set(model.routes ?? []);
+    // Each requested route accounts for at least one message. When those
+    // messages already exhaust the row, a direct request cannot overlap it.
+    if (model.messages > routes.size || !routes.size) routes.add(modelId);
+    const keys = [...routes];
+    keysByModel.set(modelId, keys);
+    for (const key of keys) {
+      const models = modelsByKey.get(key);
+      if (models) models.push(modelId);
+      else modelsByKey.set(key, [modelId]);
+    }
+  }
+
+  const groupedGrowth = { ...emptyUsage };
+  let complete = !pending.has("unknown");
+  for (const modelId of pending.keys()) {
+    const group = [modelId];
+    let modelCount = 0;
+    const keys = new Set<string>();
+    const historical: LegacyCodexRow = { ...emptyUsage };
+    for (const member of group) {
+      const model = pending.get(member);
+      if (!model) continue;
+      pending.delete(member);
+      modelCount++;
+      if (!model.routes?.length && model.cost > 0) historical.quotedCost = model.cost;
+      for (const field of usageCounts) historical[field] += model[field];
+      if (model.routes?.some((route) => !Object.hasOwn(incoming, route))) complete = false;
+      for (const key of keysByModel.get(member) ?? []) {
+        if (keys.has(key)) continue;
+        keys.add(key);
+        for (const linked of modelsByKey.get(key) ?? []) {
+          if (pending.has(linked)) group.push(linked);
+        }
+      }
+    }
+
+    const matching = [...keys].filter((key) => Object.hasOwn(incoming, key));
+    if (matching.length === 1) {
+      const [key] = matching;
+      if (modelCount > 1) delete historical.quotedCost;
+      basis.set(key, historical);
+      continue;
+    }
+
+    // Verify the whole group. It can prove that unrelated keys are new
+    // without dividing the preserved usage or price among overlapping keys.
+    const growth = { ...emptyUsage };
+    for (const key of matching) {
+      const counts = modelUsageDelta(incoming[key]);
+      basis.set(key, counts);
+      for (const field of usageCounts) growth[field] += counts[field];
+    }
+    for (const field of usageCounts) {
+      growth[field] -= historical[field];
+      if (growth[field] < 0) complete = false;
+      groupedGrowth[field] += growth[field];
+    }
+  }
+  return complete ? groupedGrowth : undefined;
+}
+
 // Older Codex snapshots include requested routes as model keys. Reserve the
 // same-day growth for verifiable ordinary rows before assigning any remainder.
 function reconcileLegacyCodexRoutes(
@@ -409,26 +484,11 @@ function reconcileLegacyCodexRoutes(
   }
   if (!matchedRoutes.size) return;
 
-  // Recover the first legacy basis from visible rows only where the old key
-  // is unambiguous. A served-model fee is never the quote for a route key.
   const basis = new Map<string, LegacyCodexRow>();
-  let completeBasis = true;
-  if (previous.legacyCodexRows) {
-    for (const [key, row] of Object.entries(previous.legacyCodexRows)) basis.set(key, row);
-  } else {
-    for (const [modelId, model] of previousModels) {
-      if (modelId === "unknown" || (model.routes?.length ?? 0) > 1) {
-        completeBasis = false;
-        continue;
-      }
-      const key = model.routes?.[0] ?? modelId;
-      const prior = basis.get(key);
-      const totals = modelUsageDelta(model);
-      for (const field of usageCounts) totals[field] += prior?.[field] ?? 0;
-      if (!prior && !model.routes?.length && model.cost > 0) totals.quotedCost = model.cost;
-      basis.set(key, totals);
-    }
-  }
+  const groupedGrowth = previous.legacyCodexRows
+    ? undefined
+    : firstLegacyCodexBasis(previousModels, incoming.models, basis);
+  for (const [key, row] of Object.entries(previous.legacyCodexRows ?? {})) basis.set(key, row);
 
   const nextRows = new Map<string, LegacyCodexRow>();
   for (const [modelId, model] of incomingModels) {
@@ -488,20 +548,20 @@ function reconcileLegacyCodexRoutes(
   const residualMessages = messages - knownGrowth.messages;
   // Charge residual growth only if the per-row deltas fully account for
   // the remaining budget. Unchanged rows contribute no cost to other rows.
-  let provenTokens = 0;
-  let provenMessages = 0;
+  const proven = groupedGrowth ?? { ...emptyUsage };
   let residualCost = 0;
-  if (completeBasis && monotone) {
+  if ((groupedGrowth || previous.legacyCodexRows) && monotone) {
     for (const [modelId, next] of incomingModels) {
       if (ordinary.has(modelId)) continue;
       const prior = basis.get(modelId);
       const growth = modelUsageDelta(next, prior);
-      provenTokens += growth.tokens;
-      provenMessages += growth.messages;
-      residualCost += legacyRowGrowthCost(next, prior);
+      for (const field of usageCounts) proven[field] += growth[field];
+      if (modelId !== "unknown") residualCost += legacyRowGrowthCost(next, prior);
     }
   }
-  if (provenTokens !== residualTokens || provenMessages !== residualMessages) residualCost = 0;
+  if (!usageCounts.every((field) =>
+    proven[field] === (incoming[field] ?? 0) - (previous[field] ?? 0) - knownGrowth[field]
+  )) residualCost = 0;
 
   let remaining = residualTokens;
   const residual: ModelBreakdownData = {
