@@ -84,8 +84,12 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
-test("registers full 60-client web catalog with brand metadata for v27.4.4 compatibility", () => {
-  expect(SUPPORTED_CLIENTS).toHaveLength(60);
+test("registers all 63 web clients while retaining historical source metadata", () => {
+  expect(SUPPORTED_CLIENTS).toHaveLength(63);
+  for (const client of ["mizar", "freehand", "vibe"] as const) {
+    expect(SUPPORTED_CLIENTS).toContain(client);
+    expect(validateSubmission(submissionAt(client, 1)).valid).toBe(true);
+  }
   expect(SOURCE_DISPLAY_NAMES.artex).toBe("ARTEX");
   expect(SOURCE_COLORS.artex).toBe("#126A9B");
   expect(SOURCE_LOGOS.artex).toBe("/clients/client-generic.svg");

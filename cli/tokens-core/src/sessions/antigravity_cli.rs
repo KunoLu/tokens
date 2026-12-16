@@ -92,7 +92,7 @@ pub fn parse_antigravity_conversation_db(path: &Path, client: &'static str) -> V
 /// query reached EOF and decoded every SQLite row. Each emitted message carries
 /// whether its time came from a generation rather than the session or mtime,
 /// plus the original SQLite generation index.
-pub(super) fn scan_antigravity_conversation_db(
+pub(crate) fn scan_antigravity_conversation_db(
     path: &Path,
     client: &'static str,
     emit: &mut dyn FnMut(UnifiedMessage, bool, Option<i64>),
@@ -1045,7 +1045,7 @@ fn non_empty_string_field(buf: &[u8], field: u64) -> Option<&str> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use rusqlite::{params, Connection};
 

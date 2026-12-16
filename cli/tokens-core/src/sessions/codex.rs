@@ -1565,9 +1565,8 @@ impl TokenCountIdentity<'_> {
             Self::Exact(key) => key,
             // Forks can replay one cumulative snapshot at many local times.
             Self::Cumulative { scope, totals } => format!(
-                "codex:token_count-total:{}:{scope}:{}:{provider}:{}:{}:{}:{}:{}:{model}",
+                "codex:token_count-total:{}:{scope}:{}:{}:{}:{}:{}:{model}",
                 scope.len(),
-                provider.len(),
                 totals.input,
                 totals.output,
                 totals.cached,

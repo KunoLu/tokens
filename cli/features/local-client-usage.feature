@@ -82,3 +82,30 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     When 下一次调度因轻微抖动提前到达允许窗口
     Then CLI 不会仅因上次提交的执行耗时而跳过本次提交
     And 相对日期筛选不会因为跨午夜的早醒而使用前一天
+
+  Scenario: Cindy 下的原生会话归入原客户端
+    Given Cindy 导入了一份累计 token 数相同但提供商名称已改写的 Codex 会话
+    When CLI 同时扫描原会话和导入副本
+    Then 该会话的用量只计一次，并保留原会话的提供商
+
+  Scenario: 本地发现三种新增客户端的用量
+    Given Mizar、Freehand 和 Mistral Vibe 分别在本地写入用量
+    When CLI 扫描本地客户端
+    Then 三份用量分别归入 mizar、freehand 和 vibe
+
+  Scenario: Orca 隔离会话归到 Antigravity CLI
+    Given Orca 在隔离配置中写入 Antigravity CLI 会话
+    When CLI 扫描 Antigravity CLI 用量
+    Then 隔离目录的该会话归入 antigravity-cli
+
+  Scenario: Antigravity 桌面数据库更新后刷新统计
+    Given 本地已扫描桌面数据库并保存增量缓存
+    When 桌面客户端写入新的用量
+    Then 下次扫描包含新增用量
+    And 未变化的重复扫描返回相同用量
+
+  Scenario: 下次重扫未完整读取的 Antigravity CLI 数据库
+    Given Antigravity CLI 数据库只有部分用量可读取
+    When CLI 扫描该数据库
+    Then 本次统计包含可读用量
+    And 下次扫描重新读取该数据库

@@ -11,6 +11,9 @@ Feature: 网站接收客户端用量与解析修正
       | qoder    |
       | kwwk     |
       | trae-cli |
+      | mizar    |
+      | freehand |
+      | vibe     |
 
   Scenario Outline: 新解析版本纠正同一设备的日用量
     Given <客户端> 的第 1 版解析将 3000 个 token 记在同一天

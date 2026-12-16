@@ -3,6 +3,7 @@
 mod aggregator;
 pub mod bucket_tz;
 mod cc_mirror;
+mod cindy;
 pub mod clients;
 pub mod fs_atomic;
 pub mod http;
@@ -2828,6 +2829,68 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::dsh::parse_dsh_file,
     );
 
+    // Mizar append-only JSONL transcripts. Each `assistant` entry carries
+    // authoritative per-call usage with no embedded monetary cost, and forks
+    // copy the parent prefix verbatim up to `forkSeq` (inclusive), so one
+    // cross-file dedup pass backs up the `forkSeq` boundary.
+    parse_cached_lane_deduped(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        &mut all_messages,
+        ClientId::Mizar,
+        sessions::mizar::parse_mizar_file,
+    );
+
+    // Freehand (microsoft/FreeHand) session directories
+    // (`~/.freehand/sessions/<id>/session.json`). The parse also reads the
+    // session's `config.json`, `.state/meta.json`, and the sibling per-call
+    // trace under `trace/<id>/`, so the fingerprint watches all of them: a
+    // trace-only append (the usual case after a model call) must invalidate
+    // the cached parse even though `session.json` itself never changes.
+    let freehand_paths = scan_result.get(ClientId::Freehand);
+    let freehand_outcomes: Vec<CachedParseOutcome> = freehand_paths
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Freehand),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_freehand_path_samples_only,
+                sessions::freehand::parse_freehand_session,
+            )
+        })
+        .collect();
+    for outcome in freehand_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
+    // Vibe's metadata is stable while journals grow and generations rotate.
+    let vibe_outcomes: Vec<_> = scan_result
+        .get(ClientId::Vibe)
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Vibe),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_vibe_path_samples_only,
+                sessions::vibe::parse_vibe_session,
+            )
+        })
+        .collect();
+    for outcome in vibe_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so
@@ -3240,31 +3303,106 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // Sync-cache JSONL and on-disk conversation databases are merged (and
-    // de-duplicated per session) by `parse_antigravity_sources`.
-    let antigravity_messages: Vec<UnifiedMessage> =
-        sessions::antigravity::parse_antigravity_sources(scan_result.get(ClientId::Antigravity))
-            .into_iter()
-            .map(|mut msg| {
-                apply_pricing_if_available(&mut msg, pricing);
-                msg
-            })
-            .collect();
-    all_messages.extend(antigravity_messages);
+    // de-duplicated per session) by `merge_antigravity_sources`.
+    let identity = message_cache::CacheIdentity::for_client(ClientId::Antigravity);
+    let new_entries = std::sync::Mutex::new(Vec::new());
+    let antigravity_messages = sessions::antigravity::merge_antigravity_sources(
+        scan_result.get(ClientId::Antigravity),
+        |path| {
+            let cached = source_cache.take(identity, path);
+            let fingerprint = match message_cache::SourceFingerprint::check_sqlite_path(
+                path,
+                cached.as_ref().map(|entry| &entry.fingerprint),
+            ) {
+                Some(message_cache::FingerprintStatus::Unchanged) => {
+                    let entry = cached.expect("an unchanged source has an entry");
+                    let mut fallback = entry.fallback_timestamp_indices.into_iter().peekable();
+                    let rows = entry
+                        .messages
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, message)| {
+                            let has_turn_timestamp = fallback.next_if_eq(&idx).is_none();
+                            (message, has_turn_timestamp, None)
+                        })
+                        .collect();
+                    return (true, rows);
+                }
+                Some(message_cache::FingerprintStatus::Changed(fingerprint)) => Some(fingerprint),
+                None => None,
+            };
+            let (complete, rows) = sessions::antigravity::scan_conversation(path);
+            // Partial reads and rows that need a generation index still use
+            // the live scan. Fallback timestamp indices fit the existing cache.
+            if let Some(fingerprint) = fingerprint.filter(|_| {
+                complete
+                    && !rows.is_empty()
+                    && rows
+                        .iter()
+                        .all(|(message, _, idx)| message.dedup_key.is_some() || idx.is_none())
+            }) {
+                let messages = rows.iter().map(|(message, _, _)| message.clone()).collect();
+                let fallback_indices = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, (_, has_turn_timestamp, _))| {
+                        (!has_turn_timestamp).then_some(idx)
+                    })
+                    .collect();
+                new_entries.lock().expect("cache entries lock").push(
+                    message_cache::CachedSourceEntry::new(
+                        identity,
+                        path,
+                        fingerprint,
+                        messages,
+                        fallback_indices,
+                        None,
+                    ),
+                );
+            }
+            (complete, rows)
+        },
+    );
+    for entry in new_entries.into_inner().expect("cache entries lock") {
+        source_cache.insert(entry);
+    }
+    all_messages.extend(antigravity_messages.into_iter().map(|mut message| {
+        apply_pricing_if_available(&mut message, pricing);
+        message
+    }));
 
-    let antigravity_cli_messages: Vec<UnifiedMessage> = scan_result
-        .get(ClientId::AntigravityCli)
+    let antigravity_cli_paths = scan_result.get(ClientId::AntigravityCli);
+    let identity = message_cache::CacheIdentity::for_client(ClientId::AntigravityCli);
+    let antigravity_cli_outcomes: Vec<CachedParseOutcome> = antigravity_cli_paths
         .par_iter()
-        .flat_map(|path| {
-            sessions::antigravity_cli::parse_antigravity_cli_file(path)
-                .into_iter()
-                .map(|mut msg| {
-                    apply_pricing_if_available(&mut msg, pricing);
-                    msg
-                })
-                .collect::<Vec<_>>()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint_and_policy(
+                identity,
+                path,
+                &source_cache,
+                pricing,
+                HistoryRetention::LiveFileOnly,
+                message_cache::SourceFingerprint::check_sqlite_path,
+                |path, _| {
+                    let mut messages = Vec::new();
+                    let complete = sessions::antigravity_cli::scan_antigravity_conversation_db(
+                        path,
+                        "antigravity-cli",
+                        &mut |message, _, _| messages.push(message),
+                    );
+                    (messages, complete)
+                },
+            )
         })
         .collect();
-    all_messages.extend(antigravity_cli_messages);
+    for (path, outcome) in antigravity_cli_paths.iter().zip(antigravity_cli_outcomes) {
+        all_messages.extend(outcome.messages);
+        if outcome.invalidate_cache {
+            source_cache.remove(identity, path);
+        } else if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
 
     // Trae API dump uses exact dollar_float totals, so pricing lookup is not needed.
     let trae_messages: Vec<UnifiedMessage> = scan_result
@@ -5249,6 +5387,101 @@ mod tests {
             sessions::cursor::parse_cursor_file_call_count(source_home.path()),
             1,
             "warm cache hit must not invoke the Cursor parser again"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_antigravity_conversation_databases_use_the_source_cache() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+
+        let desktop_dir = source_home.path().join(".gemini/antigravity/conversations");
+        let cli_dir = std::path::PathBuf::from(
+            ClientId::AntigravityCli
+                .data()
+                .resolve_path_with_env_strategy(home, false),
+        );
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let desktop_db = desktop_dir.join("desktop.db");
+        let cli_db = cli_dir.join("cli.db");
+        write_conversation(
+            &desktop_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-desktop")],
+        );
+        write_conversation(
+            &cli_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-cli")],
+        );
+
+        let clients = ["antigravity".to_string(), "antigravity-cli".to_string()];
+        let cold = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(cold.len(), 2);
+
+        let persisted = message_cache::SourceMessageCache::load();
+        for (client, db) in [
+            (ClientId::Antigravity, &desktop_db),
+            (ClientId::AntigravityCli, &cli_db),
+        ] {
+            assert!(
+                persisted
+                    .get(message_cache::CacheIdentity::for_client(client), db)
+                    .is_some(),
+                "a cold scan should cache {}",
+                db.display()
+            );
+        }
+
+        let warm = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(warm, cold);
+
+        // A new generation rewrites the database; the cached entry must not
+        // hide it.
+        let conn = rusqlite::Connection::open(&desktop_db).unwrap();
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?1, 0)",
+            rusqlite::params![build_row(Some("gemini-3-flash-a"), None, "resp-desktop-2")],
+        )
+        .unwrap();
+        drop(conn);
+        let refreshed = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(refreshed.len(), 3);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn incomplete_antigravity_cli_scan_uses_readable_rows_without_caching_them() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+        let client = ClientId::AntigravityCli;
+        let directory = client.data().resolve_path_with_env_strategy(home, false);
+        std::fs::create_dir_all(&directory).unwrap();
+        let db = std::path::Path::new(&directory).join("partial.db");
+        write_conversation(
+            &db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-readable")],
+        );
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("INSERT INTO gen_metadata VALUES (1, NULL, 0)", [])
+            .unwrap();
+        drop(conn);
+
+        let messages = parse_all_messages_with_pricing(home, &[client.as_str().to_string()], None);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            message_cache::SourceMessageCache::load()
+                .get(message_cache::CacheIdentity::for_client(client), &db)
+                .is_none(),
+            "a partial read must be retried on the next scan"
         );
     }
 
@@ -13868,6 +14101,115 @@ mod tests {
                 .unwrap();
             assert_usage(&unified);
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_turn_copied_across_cindy_accounts_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let turn = r#"{"type":"assistant","timestamp":"2026-12-09T10:00:00.000Z","requestId":"req_cindy","message":{"id":"msg_cindy","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}
+"#;
+        for account in [
+            ".claude-cindy-a11525958c26-4e369939-768c-4b82-b11d-da99f2565224",
+            ".claude-cindy-a11525958c26-b52ca784-8d15-4f51-92e8-17e7eb9fe536",
+        ] {
+            let project_dir = source_home.path().join(account).join("projects/C--work");
+            std::fs::create_dir_all(&project_dir).unwrap();
+            std::fs::write(project_dir.join("session.jsonl"), turn).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["claude".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "claude");
+        assert_eq!(messages[0].tokens.output, 50);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_codex_rollout_imported_into_cindy_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let rollout = |provider: &str| {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"01a24335-1f97-7f11-8275-c5504d66cebc","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33},"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("\n")
+        };
+        let name = "rollout-2026-12-01T08-00-00-01a24335-1f97-7f11-8275-c5504d66cebc.jsonl";
+        let app_data = crate::clients::PathRoot::AppData
+            .resolve_with_env_strategy(source_home.path().to_str().unwrap(), false);
+        for (codex_home, provider) in [
+            (source_home.path().join(".codex"), "openai"),
+            (
+                std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home"),
+                "cindy_gateway",
+            ),
+            (
+                source_home.path().join(".codex/sessions/duplicate"),
+                "azure",
+            ),
+        ] {
+            let sessions = if provider == "azure" {
+                codex_home
+            } else {
+                codex_home.join("sessions/2026/12/01")
+            };
+            std::fs::create_dir_all(&sessions).unwrap();
+            std::fs::write(sessions.join(name), rollout(provider)).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["codex".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tokens.input, 30);
+        // The Codex home is queued before built-in extra roots, so the native copy wins.
+        assert_eq!(messages[0].provider_id, "openai");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_keeps_codex_last_usage_rows_from_different_providers() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let sessions = source_home.path().join(".codex/sessions/2026/12/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (thread, provider) in [("thread-openai", "openai"), ("thread-azure", "azure")] {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{thread}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            let content = [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("\n");
+            std::fs::write(sessions.join(format!("{thread}.jsonl")), content).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["codex".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 2);
     }
 
     #[test]

@@ -84,6 +84,9 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   qoder: "Qoder",
   artex: "ARTEX",
   kwwk: "kwwk",
+  mizar: "Mizar",
+  freehand: "Freehand",
+  vibe: "Mistral Vibe",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -164,6 +167,9 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
   artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
+  mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
+  freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
+  vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -229,12 +235,15 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   qoder: "#2ADB5C",
   artex: "#126A9B",
   kwwk: "#F5B800",
+  mizar: "#7C3AED",
+  freehand: "#FF8A2A",
+  vibe: "#FA520F",
 };
 
 /**
  * Every client supported by the web catalog, in display order.
  *
- * 60 entries covering the full upstream v27.4.4 CLI client catalog, excluding
+ * 63 entries covering the Web client catalog, excluding
  * the two filter-only aliases (`synthetic`, `9router`) that have no scan path
  * of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -263,6 +272,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "dsh",
   "factory-cloud",
   "freebuff",
+  "freehand",
   "fx",
   "gemini",
   "gjc",
@@ -281,6 +291,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "lmstudio",
   "mcode",
   "micode",
+  "mizar",
   "mux",
   "omp",
   "openclaw",
@@ -296,6 +307,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "trae",
   "trae-cli",
   "unsloth",
+  "vibe",
   "warp",
   "workbuddy",
   "zcode",

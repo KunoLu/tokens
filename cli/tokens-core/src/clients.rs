@@ -1151,6 +1151,56 @@ define_clients!(
         parse_local: true,
         // Analytics can include the whole team; public submission is opt-in.
         submit_default: false
+    },
+    // Mizar (Mieluoxxx/Mizar) persists one append-only JSONL transcript per
+    // session under `<MIZAR_SESSIONS_DIR>/<encoded-cwd>/<YYYYMMDDTHHMMSSZ>_<id>.jsonl`
+    // (defaulting to `${MIZAR_HOME:-~/.mizar}/sessions`), with externalized
+    // image blobs in a sibling `blobs/` directory. See `sessions::mizar`.
+    Mizar = 58 => {
+        id: "mizar",
+        display: "Mizar",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-mizar.svg"),
+        root: PathRoot::EnvVar {
+            var: "MIZAR_HOME",
+            fallback_relative: ".mizar",
+        },
+        relative: "sessions",
+        pattern: "mizar-session-jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    // Freehand (microsoft/FreeHand) stores one directory per session under
+    // `${FREEHAND_HOME:-~/.freehand}/sessions/<session-id>/` (`session.json`,
+    // `config.json`, `.state/meta.json`) and per-call usage traces under the
+    // sibling `trace/<session-id>/`. See `sessions::freehand`.
+    Freehand = 59 => {
+        id: "freehand",
+        display: "Freehand",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-freehand.svg"),
+        root: PathRoot::EnvVar {
+            var: "FREEHAND_HOME",
+            fallback_relative: ".freehand",
+        },
+        relative: "sessions",
+        pattern: "freehand-session-json",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    Vibe = 60 => {
+        id: "vibe",
+        display: "Mistral Vibe",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-generic.svg"),
+        root: PathRoot::EnvVar {
+            var: "VIBE_HOME",
+            fallback_relative: ".vibe",
+        },
+        relative: "logs/session/unified",
+        pattern: "vibe-session-meta",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1302,8 +1352,62 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, and Devin Cloud.
-        assert_eq!(ClientId::COUNT, 58);
+        // TRAE CLI, Devin Cloud, Mizar, Freehand, and Vibe.
+        assert_eq!(ClientId::COUNT, 61);
+    }
+
+    #[test]
+    #[serial]
+    fn test_mizar_client_registered_and_honors_mizar_home() {
+        let mut env = EnvGuard::capture(&["MIZAR_HOME"]);
+        env.remove("MIZAR_HOME");
+
+        let client = ClientId::from_str("mizar").expect("mizar client should be registered");
+        assert_eq!(client.display_name(), "Mizar");
+        assert_eq!(client.data().pattern, "mizar-session-jsonl");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".mizar/sessions")
+        );
+
+        env.set("MIZAR_HOME", "/custom/mizar");
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/custom/mizar"), "sessions")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_freehand_client_registered_and_honors_freehand_home() {
+        let mut env = EnvGuard::capture(&["FREEHAND_HOME"]);
+        env.remove("FREEHAND_HOME");
+
+        let client = ClientId::from_str("freehand").expect("freehand client should be registered");
+        assert_eq!(client.display_name(), "Freehand");
+        assert_eq!(client.data().pattern, "freehand-session-json");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".freehand/sessions")
+        );
+
+        env.set("FREEHAND_HOME", "/custom/freehand");
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/custom/freehand"), "sessions")
+        );
+    }
+
+    #[test]
+    fn web_only_clients_stay_out_of_the_local_scanner() {
+        assert!(ClientId::from_str("artex").is_none());
+        assert!(ClientId::from_str("factory-cloud").is_none());
     }
 
     #[test]

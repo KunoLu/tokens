@@ -879,6 +879,9 @@ pub enum ClientFilter {
     TraeCli,
     #[value(name = "devin-cloud")]
     DevinCloud,
+    Mizar,
+    Freehand,
+    Vibe,
     Synthetic,
 }
 
@@ -947,6 +950,9 @@ impl ClientFilter {
             Self::Kwwk => "kwwk",
             Self::TraeCli => "trae-cli",
             Self::DevinCloud => "devin-cloud",
+            Self::Mizar => "mizar",
+            Self::Freehand => "freehand",
+            Self::Vibe => "vibe",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1018,6 +1024,9 @@ impl ClientFilter {
             Self::Kwwk => Some(ClientId::Kwwk),
             Self::TraeCli => Some(ClientId::TraeCli),
             Self::DevinCloud => Some(ClientId::DevinCloud),
+            Self::Mizar => Some(ClientId::Mizar),
+            Self::Freehand => Some(ClientId::Freehand),
+            Self::Vibe => Some(ClientId::Vibe),
             Self::Synthetic => None,
         }
     }
@@ -1085,6 +1094,9 @@ impl ClientFilter {
             ClientId::Kwwk => Self::Kwwk,
             ClientId::TraeCli => Self::TraeCli,
             ClientId::DevinCloud => Self::DevinCloud,
+            ClientId::Mizar => Self::Mizar,
+            ClientId::Freehand => Self::Freehand,
+            ClientId::Vibe => Self::Vibe,
         }
     }
 
