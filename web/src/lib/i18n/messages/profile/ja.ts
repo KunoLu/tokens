@@ -94,6 +94,7 @@ const messages = {
     columnCost: "コスト",
     columnShare: "割合",
     tierLine: "{tokens} · {share}",
+    requestedVia: "リクエスト経路：{routes}",
   },
 
   clients: {

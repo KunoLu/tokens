@@ -1,0 +1,37 @@
+---
+schema_version: 1
+id: 20261216-v111-pr2-codex-magpie-routes
+workflow_mode: strict
+mode_source: user
+mode_note: 用户第 765 / 768 条确认 v1.1.1 全程 strict，经第 880 条指派本 PR。
+status: "checking"
+branch: sync/v1.1.1-strict-pr2-codex-magpie-routes
+created_at: '2026-12-16T21:53:07.643903+08:00'
+updated_at: "2026-12-16T22:01:23.867750+08:00"
+completed_at: null
+---
+# Tokens v1.1.1 第 2 项 · Codex Magpie 路由归因
+
+基线 2d54e0ac4c414cbae2115860377d9841eb3c0905。目标 KunoLu/tokens main。只交付 Codex 本机 Magpie 路由归因、既有计价和个人模型列表的可选请求路由。真实日志和生产数据不得用于验收。无迁移、新客户端或 CI 变更。
+
+## Book Gate Plan
+
+| 门禁 | 触发和验证 | 阶段 | 初始状态 |
+|---|---|---|---|
+| DDIA | 已去重记录、唯一响应身份、本地缓存与兼容提交 | before-dev | planned |
+| Legacy | PR #42 原生优先、去重、Vibe、权威费用及历史保护 | before-dev | planned |
+| Refactoring | 复用现有解析、计价与 JSON 扩展，避免多余重构 | before-dev | planned |
+| DDD | 已确认范围及数据边界，无完整 grill、无实体边界歧义 | before-dev | not-required |
+| Release Readiness | 实验数据的真实 CLI、后端和 Web 验收、风险和回退 | check | planned |
+
+无完整 grill。确认方案已指定数据所有权、本机身份边界、匹配限制和兼容要求。
+
+## 状态事件
+
+| at | from | to | reason | evidence |
+|---|---|---|---|---|
+| 2026-12-16T21:53:10.403155+08:00 | planned | in-progress | OMP：开始 开工门禁与红灯 | {"changed_files": [], "evidence_files": [], "sync_files": {}, "validation": ""} |
+| 2026-12-16T21:54:50.094198+08:00 | in-progress | in-progress | OMP：完成 开工门禁与红灯 | {"changed_files": [], "evidence_files": [], "sync_files": {}, "validation": "DDIA confirmed、Legacy characterized、Refactoring proceed；cli/features 持久场景已写，精确基线上新增测试从实际断言失败退出 101，见任务目录 evidence/before-dev.md 和 rust-red.log。"} |
+| 2026-12-16T21:54:52.896711+08:00 | in-progress | in-progress | OMP：开始 从已核对的净差异接入本地归因和 Web 展示 | {"changed_files": [], "evidence_files": [], "sync_files": {}, "validation": ""} |
+| 2026-12-16T22:01:18.328591+08:00 | in-progress | in-progress | OMP：完成 从已核对的净差异接入本地归因和 Web 展示 | {"changed_files": [], "evidence_files": [], "sync_files": {}, "validation": "Rust 定向先红后绿；真实 CLI 实测冷/热及 XDG HOME、增量、ledger 更新和删除；隔离 Postgres 与回环 HTTP 验证提交兼容，Chromium 桌面与手机截图已目检。Ponytail 与手写可读性已复核。报告留 TEMP 任务目录 evidence；精确 SHA 验收在提交后重跑。"} |
+| 2026-12-16T22:01:23.867750+08:00 | in-progress | checking | OMP：完成本地实现与复核，进入精确提交验证和独立审查 | DDIA confirmed，Legacy characterized，Refactoring proceed。收尾与合入等待独立复查和 CI。 |

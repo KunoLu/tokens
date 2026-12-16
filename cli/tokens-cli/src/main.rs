@@ -1451,6 +1451,9 @@ struct TsSourceContribution {
     messages: i32,
     // Empty explicitly means unknown; an omitted field identifies a legacy CLI.
     speed_usage: Vec<tokens_core::speed::SpeedUsage>,
+    // Legacy clients omit the field. A fresh Codex scan can clear it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routes: Option<std::collections::BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provenance: Option<TsClientContributionProvenance>,
 }
@@ -1811,6 +1814,7 @@ fn to_ts_token_contribution_data(
                         cost: s.cost,
                         messages: s.messages,
                         speed_usage: s.speed_usage.clone(),
+                        routes: (s.client == "codex").then(|| s.routes.clone()),
                         provenance: include_submit_provenance.then(|| {
                             TsClientContributionProvenance {
                                 schema_version: submit_parser_revision(&s.client),

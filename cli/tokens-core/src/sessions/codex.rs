@@ -431,7 +431,7 @@ pub(crate) struct CodexParseState {
     pub headless_turn_ordinal: u32,
     /// A response immediately followed by `compacted`, awaiting its snapshot.
     #[serde(default)]
-    pub pending_compaction: Option<(CodexTotals, String, bool)>,
+    pub(crate) pending_compaction: Option<PendingUsage>,
 }
 
 impl CodexParseState {
@@ -488,8 +488,17 @@ fn headless_thread_started_id(line: &str) -> Option<String> {
 /// is truncated, or that had turns appended after it was read, covers only
 /// some of the turns its thread's mirror rows describe, and a mirror row for
 /// a turn the rollout does not hold is the only record of that turn.
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub(crate) struct PendingUsage {
+    totals: CodexTotals,
+    response_key: String,
+    compacted: bool,
+    response_id: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CodexTurnCoverage {
+    pub responses: super::magpie::Responses,
     /// Turn ids a usage message was emitted under.
     pub turn_ids: std::collections::HashSet<String>,
     /// Usage was emitted with no turn id in effect. Rollouts written before
@@ -766,16 +775,17 @@ fn parse_codex_reader<R: BufRead>(
                                 let owner = owner.or(recorded_owner).unwrap_or_else(|| {
                                     path_scope.get_or_init(|| rollout_path_scope(&uncompressed_path))
                                 });
-                                (
-                                    CodexTotals::from_usage(usage),
-                                    rollout_response_key("codex", owner, response_id),
-                                    false,
-                                )
+                                PendingUsage {
+                                    totals: CodexTotals::from_usage(usage),
+                                    response_key: rollout_response_key("codex", owner, response_id),
+                                    compacted: false,
+                                    response_id: response_id.to_owned(),
+                                }
                             })
                     };
                 } else if entry.entry_type == "compacted" {
-                    if let Some((_, _, compacted)) = &mut state.pending_compaction {
-                        *compacted = true;
+                    if let Some(record) = &mut state.pending_compaction {
+                        record.compacted = true;
                     }
                 } else if !is_token_count {
                     let owner = state
@@ -791,7 +801,7 @@ fn parse_codex_reader<R: BufRead>(
                     if !state
                         .pending_compaction
                         .as_ref()
-                        .is_some_and(|(_, _, compacted)| *compacted && compaction_metadata)
+                        .is_some_and(|record| record.compacted && compaction_metadata)
                     {
                         state.pending_compaction = None;
                     }
@@ -885,6 +895,7 @@ fn parse_codex_reader<R: BufRead>(
                             &mut messages,
                             &mut fallback_timestamp_indices,
                             &model,
+                            &mut state.turn_coverage.responses,
                         );
                     }
                     handled = true;
@@ -942,6 +953,7 @@ fn parse_codex_reader<R: BufRead>(
                             &mut messages,
                             &mut fallback_timestamp_indices,
                             model,
+                            &mut state.turn_coverage.responses,
                         );
                     }
 
@@ -960,8 +972,8 @@ fn parse_codex_reader<R: BufRead>(
                     // write {} for either snapshot, even before any baseline.
                     let last_usage = last_snapshot.map(CodexTotals::from_usage);
                     let matches_compaction = state.pending_compaction.as_ref().is_some_and(
-                        |(_, _, compacted)| {
-                            *compacted
+                        |record| {
+                            record.compacted
                                 && raw_totals == Some(state.previous_totals.unwrap_or_default())
                                 && last_usage == Some(CodexTotals::default())
                         },
@@ -985,10 +997,11 @@ fn parse_codex_reader<R: BufRead>(
                         state.forked_child_inherited_baseline = None;
                         state.forked_child_inherited_reported_total = None;
                     }
-                    let compaction = state.pending_compaction.take().filter(|_| matches_compaction);
+                    let record = state.pending_compaction.take();
+                    let compaction = record.as_ref().filter(|_| matches_compaction);
 
-                    let (tokens, next_totals) = if let Some((usage, _, _)) = &compaction {
-                        (usage.into_tokens(), total_usage.or(state.previous_totals))
+                    let (tokens, next_totals) = if let Some(record) = compaction {
+                        (record.totals.into_tokens(), total_usage.or(state.previous_totals))
                     } else {
                         match (total_usage, last_usage, state.previous_totals) {
                             // Both present with previous baseline (standard path)
@@ -1109,8 +1122,8 @@ fn parse_codex_reader<R: BufRead>(
                         message.is_turn_start = true;
                         state.pending_turn_start = false;
                     }
-                    let identity = if let Some((_, response_key, _)) = compaction {
-                        TokenCountIdentity::Exact(response_key)
+                    let identity = if let Some(record) = compaction {
+                        TokenCountIdentity::Exact(record.response_key.clone())
                     } else {
                         let meta_owner = state.session_id_from_meta.as_deref();
                         let owner = meta_owner.or(filename_thread).unwrap_or_else(|| {
@@ -1161,8 +1174,18 @@ fn parse_codex_reader<R: BufRead>(
                             state.last_accepted_token_timestamp_ms = Some(timestamp_ms);
                         }
                     }
+                    let response_id = if client == "codex" {
+                        compaction.or_else(|| {
+                            record.as_ref().filter(|record| {
+                                !record.compacted && last_usage == Some(record.totals)
+                            })
+                        }).map(|record| record.response_id.clone())
+                    } else {
+                        None
+                    };
                     if model.is_some() {
                         message.dedup_key = Some(identity.into_key(&message));
+                        record_response(&mut state.turn_coverage.responses, &message, response_id);
                         messages.push(message);
                         if parsed_timestamp.is_none() {
                             fallback_timestamp_indices.push(messages.len() - 1);
@@ -1171,6 +1194,7 @@ fn parse_codex_reader<R: BufRead>(
                         pending_model_messages.push(PendingModelMessage {
                             message,
                             identity: identity.into_owned(),
+                            response_id,
                             used_fallback_timestamp: parsed_timestamp.is_none(),
                             infer_provider: state.session_provider.is_none(),
                         });
@@ -1220,6 +1244,7 @@ fn parse_codex_reader<R: BufRead>(
                     &mut messages,
                     &mut fallback_timestamp_indices,
                     &model,
+                    &mut state.turn_coverage.responses,
                 );
             } else {
                 flush_pending_model_messages_as_unknown(
@@ -1598,8 +1623,19 @@ impl TokenCountIdentity<'_> {
 struct PendingModelMessage {
     message: UnifiedMessage,
     identity: TokenCountIdentity<'static>,
+    response_id: Option<String>,
     used_fallback_timestamp: bool,
     infer_provider: bool,
+}
+
+fn record_response(
+    responses: &mut super::magpie::Responses,
+    message: &UnifiedMessage,
+    response_id: Option<String>,
+) {
+    if let (Some(key), Some(id)) = (&message.dedup_key, response_id) {
+        responses.record(key.clone(), id);
+    }
 }
 
 fn flush_pending_model_messages(
@@ -1607,11 +1643,13 @@ fn flush_pending_model_messages(
     messages: &mut Vec<UnifiedMessage>,
     fallback_timestamp_indices: &mut Vec<usize>,
     model: &str,
+    responses: &mut super::magpie::Responses,
 ) {
     let inferred_provider = OnceCell::new();
     for PendingModelMessage {
         mut message,
         identity,
+        response_id,
         used_fallback_timestamp,
         infer_provider,
     } in pending_model_messages.drain(..)
@@ -1627,6 +1665,7 @@ fn flush_pending_model_messages(
             }
         }
         message.dedup_key = Some(identity.into_key(&message));
+        record_response(responses, &message, response_id);
         messages.push(message);
         if used_fallback_timestamp {
             fallback_timestamp_indices.push(messages.len() - 1);
@@ -1650,6 +1689,7 @@ fn flush_pending_model_messages_as_unknown(
         messages,
         fallback_timestamp_indices,
         "unknown",
+        &mut super::magpie::Responses::default(),
     );
 }
 
@@ -2731,6 +2771,7 @@ mod tests {
             "\n",
         );
         let expected_turns = |turns: &[&str]| CodexTurnCoverage {
+            responses: Default::default(),
             turn_ids: turns.iter().map(|turn| turn.to_string()).collect(),
             without_turn_id: false,
         };
@@ -2771,6 +2812,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: Default::default(),
                 without_turn_id: true,
             }
@@ -2794,6 +2836,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: ["turn-a".to_string()].into_iter().collect(),
                 without_turn_id: true,
             }
@@ -2842,6 +2885,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: ["turn-a", "turn-d"]
                     .map(str::to_string)
                     .into_iter()
