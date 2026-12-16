@@ -7,7 +7,7 @@ mode_note: 用户第 765 / 768 条确认 v1.1.1 全程 strict，经第 880 条�
 status: "checking"
 branch: sync/v1.1.1-strict-pr2-codex-magpie-routes
 created_at: '2026-12-16T21:53:07.643903+08:00'
-updated_at: "2026-12-16T22:22:54.225578+08:00"
+updated_at: "2026-12-16T23:22:03.917344+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 2 项 · Codex Magpie 路由归因
@@ -37,3 +37,5 @@ completed_at: null
 | 2026-12-16T22:01:23.867750+08:00 | in-progress | checking | OMP：完成本地实现与复核，进入精确提交验证和独立审查 | DDIA confirmed，Legacy characterized，Refactoring proceed。收尾与合入等待独立复查和 CI。 |
 | 2026-12-16T22:13:43.916078+08:00 | checking | in-progress | OMP：开始第 900 条四项审查修复 | 锁定审查提交 ac867078bbbee8af8a1829f3a2a77153239d12eb，复审意见齐备。先核对数据边界、旧端载荷和回归测试，再改实现。 |
 | 2026-12-16T22:22:54.225578+08:00 | in-progress | checking | OMP：完成第 900 条四项修复及回归，进入精确提交验收和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed。真实基线 CLI 与回环 PostgreSQL 同设备重交先红后绿。保留归因、费用与新增，用隔离 CLI 验证轮次、去重、路径。Ponytail 与手写可读性复核完成。证据 review-cycle-1/evidence/，提交后重跑原生验证。 |
+| 2026-12-16T23:16:52.276618+08:00 | checking | in-progress | OMP：开始第 918 条旧端混合重交修复 | 锁定 173fe6222024cfa43099180ec47416269ae30323。复审结论齐备；复过适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
+| 2026-12-16T23:22:03.917344+08:00 | in-progress | checking | OMP：完成第 918 条本机复验，进入精确提交验证和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed。真实新旧 CLI 与隔离数据库的普通模型、多个路由、重试及恢复先红后绿。明细 132 tokens / 0.000360 USD，日汇总依既有四位小数。开发复核已留证，精确 SHA 重跑后交复审。证据 review-cycle-2/evidence/。 |

@@ -190,6 +190,82 @@ describe("model route metadata", () => {
     expect(mergeClientBreakdownsWithRegressionGuard(replaced.mergeBase, old, codex).merged).toEqual(old);
   });
 
+  test("old mixed submissions keep ordinary model growth and fees before unresolved route growth", () => {
+    const known = { ...routed(["group/a"]), cost: 0.0003 };
+    const ordinary = (input: number, output: number, messages: number, cost: number) =>
+      contrib("codex", "gpt-5-mini", input, output, messages, { cost });
+    const legacyRoute = (modelId: string) => ({ ...routed(undefined, modelId), cost: 0 });
+    const codex = new Set(["codex"]);
+    const merge = (previous: Record<string, ClientBreakdownData>, next: Contribution[]) =>
+      mergeClientBreakdownsWithRegressionGuard(previous, aggregate(next), codex).merged;
+    const first = ordinary(10, 2, 1, 0.00006);
+    const added = merge(aggregate([known]), [legacyRoute("group/a"), first]);
+    expect(added.codex.models["gpt-5"]).toEqual(aggregate([known]).codex.models["gpt-5"]);
+    expect(added.codex.models["gpt-5-mini"]).toEqual(aggregate([first]).codex.models["gpt-5-mini"]);
+    expect(added.codex.models.unknown).toBeUndefined();
+    expect(added.codex.cost).toBeCloseTo(0.00036, 10);
+    expect(merge(added, [legacyRoute("group/a"), first])).toEqual(added);
+
+    const second = { ...ordinary(40, 8, 3, 0.00024), speedUsage: [fast("reported", 28, 1)] };
+    const mixed = [legacyRoute("group/a"), { ...legacyRoute("auto/b"), cost: 0.00012 }, second];
+    const grown = merge(added, mixed);
+    const row = grown.codex;
+    expect(row.models["gpt-5-mini"]).toEqual(aggregate([second]).codex.models["gpt-5-mini"]);
+    expect(row.models.unknown).toMatchObject({ tokens: 136, messages: 1, cost: 0.00012 });
+    expect(row.cost).toBeCloseTo(0.00066, 10);
+    for (const field of ["tokens", "input", "output", "cacheRead", "cacheWrite", "reasoning", "messages", "cost"] as const) {
+      const sum = Object.values(row.models).reduce((total, model) => total + model[field], 0);
+      expect(row[field]).toBeCloseTo(sum, 10);
+    }
+    expect(merge(grown, mixed)).toEqual(grown);
+    const refreshed = [known, { ...second, routes: [] }, { ...legacyRoute("auto/b"), routes: [] }];
+    expect(merge(grown, refreshed)).toEqual(aggregate(refreshed));
+  });
+
+  test("unambiguous single route growth keeps its key alongside ordinary growth", () => {
+    const original = aggregate([routed(["group/a"])]);
+    const ordinary = contrib("codex", "gpt-5-mini", 10, 2, 1, { cost: 0.00006 });
+    const legacy = aggregate([contrib("codex", "group/a", 200, 20, 2, { cost: 0 }), ordinary]);
+    const clients = new Set(["codex"]);
+    const result = mergeClientBreakdownsWithRegressionGuard(original, legacy, clients).merged;
+    expect(result.codex.models["group/a"]).toMatchObject({ tokens: 100, input: 100, messages: 1, cost: 0 });
+    expect(result.codex.models["gpt-5-mini"]).toEqual(aggregate([ordinary]).codex.models["gpt-5-mini"]);
+    expect(result.codex.models.unknown).toBeUndefined();
+    expect(mergeClientBreakdownsWithRegressionGuard(result, legacy, clients).merged).toEqual(result);
+  });
+
+  test("conflicting ordinary increments leave the available growth unresolved in either order", () => {
+    const original = aggregate([routed(["group/a"])]);
+    const rows = [
+      contrib("codex", "group/a", 30, 4, 1, { cost: 0 }),
+      contrib("codex", "gpt-5-mini", 65, 19, 1, { cost: 0 }),
+      contrib("codex", "gpt-4", 65, 19, 1, { cost: 0 }),
+    ];
+    for (const snapshot of [rows, [...rows].reverse()]) {
+      const next = aggregate(snapshot);
+      const { codex } = mergeClientBreakdownsWithRegressionGuard(original, next, new Set(["codex"])).merged;
+      expect(codex.models["gpt-5"]).toEqual(original.codex.models["gpt-5"]);
+      expect(Object.keys(codex.models).sort()).toEqual(["gpt-5", "unknown"]);
+      expect(codex.models.unknown).toMatchObject({ tokens: 114, messages: 2, cost: 0 });
+      expect(codex.tokens).toBe(next.codex.tokens);
+    }
+  });
+
+  test("old ordinary rows sharing a served model key do not inflate attributed usage", () => {
+    const original = aggregate([{
+      ...routed(["group/a"]),
+      speedUsage: [fast("reported", 136, 1)],
+    }]);
+    const old = [
+      { ...routed(undefined, "group/a"), cost: 0 },
+      contrib("codex", "gpt-5", 40, 8, 1, { cost: 0 }),
+    ];
+    const result = mergeClientBreakdownsWithRegressionGuard(original, aggregate(old), new Set(["codex"])).merged;
+    expect(result.codex.models["gpt-5"]).toEqual(original.codex.models["gpt-5"]);
+    expect(result.codex.models.unknown).toMatchObject({ tokens: 64, messages: 1 });
+    expect(result.codex.tokens).toBe(200);
+  });
+
   test("does not interpret Windows drive-relative paths as model, provider or route identifiers", () => {
     for (const path of ["C:synthetic-private/usage.jsonl", "c:/private/usage.jsonl", "C:\\private\\usage.jsonl"]) {
       expect(validateSubmission(submission([routed(undefined, path)])).errors).not.toEqual([]);

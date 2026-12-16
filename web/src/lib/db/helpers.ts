@@ -358,9 +358,24 @@ export function applyAuthoritativeClientCoverage(
   return { mergeBase, tombstonedClients };
 }
 
-// An old Codex snapshot may report an already attributed request under its
-// route key. With only daily aggregates, we can reconcile net growth but
-// cannot reconstruct which responses or served models account for it.
+const tokenParts = ["input", "output", "cacheRead", "cacheWrite", "reasoning"] as const;
+const usageCounts = ["tokens", "messages", ...tokenParts] as const;
+
+function modelUsageDelta(next: ModelBreakdownData, previous?: ModelBreakdownData): ModelBreakdownData {
+  return {
+    tokens: next.tokens - (previous?.tokens ?? 0),
+    messages: next.messages - (previous?.messages ?? 0),
+    input: next.input - (previous?.input ?? 0),
+    output: next.output - (previous?.output ?? 0),
+    cacheRead: next.cacheRead - (previous?.cacheRead ?? 0),
+    cacheWrite: next.cacheWrite - (previous?.cacheWrite ?? 0),
+    reasoning: next.reasoning - (previous?.reasoning ?? 0),
+    cost: Math.max(0, next.cost - (previous?.cost ?? 0)),
+  };
+}
+
+// Older Codex snapshots include requested routes as model keys. Reserve the
+// same-day growth for verifiable ordinary rows before assigning any remainder.
 function reconcileLegacyCodexRoutes(
   previous: ClientBreakdownData,
   incoming: ClientBreakdownData
@@ -368,47 +383,118 @@ function reconcileLegacyCodexRoutes(
   const incomingModels = Object.entries(incoming.models);
   if (incomingModels.some(([, model]) => model.routes !== undefined)) return;
   const previousModels = Object.entries(previous.models ?? {});
-  const previousRoutes = new Set(previousModels.flatMap(([, model]) => model.routes ?? []));
-  const [onlyModel] = incomingModels;
-  if (!incomingModels.some(([modelId]) => previousRoutes.has(modelId))) return;
+  const incomingKeys = new Set(Object.keys(incoming.models));
+  const matchedRoutes = new Set<string>();
+  const overlappingModels = new Set<string>();
+  for (const [modelId, model] of previousModels) {
+    for (const route of model.routes ?? []) {
+      if (!incomingKeys.has(route)) continue;
+      matchedRoutes.add(route);
+      overlappingModels.add(modelId);
+    }
+  }
+  if (!matchedRoutes.size) return;
 
   const tokens = incoming.tokens - previous.tokens;
   const messages = Math.max(0, incoming.messages - previous.messages);
-  const cost = Math.max(0, incoming.cost - previous.cost);
-  if (!tokens && !messages && !cost) return previous;
+  if (!tokens && !messages) return previous;
 
-  // If categories changed between scans, preserve stored categories and only
-  // carry the net increase from categories with observable growth.
-  let remaining = tokens;
-  const growthIn = (field: "input" | "output" | "cacheRead" | "cacheWrite" | "reasoning") => {
-    const added = Math.min(remaining, Math.max(0, (incoming[field] ?? 0) - (previous[field] ?? 0)));
-    remaining -= added;
-    return added;
+  const ordinary = new Map<string, ModelBreakdownData>();
+  const knownGrowth: ModelBreakdownData = {
+    tokens: 0, messages: 0, cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
   };
-  const growth: ModelBreakdownData = {
-    tokens, messages, cost,
-    input: growthIn("input"),
-    output: growthIn("output"),
-    cacheRead: growthIn("cacheRead"),
-    cacheWrite: growthIn("cacheWrite"),
-    reasoning: growthIn("reasoning"),
+  for (const [modelId, next] of incomingModels) {
+    const stored = previous.models[modelId];
+    if (modelId === "unknown" || /^(group|auto)\//.test(modelId) || stored?.routes?.length) continue;
+
+    const delta = modelUsageDelta(next, stored);
+    if (usageCounts.some((field) => delta[field] < 0)) continue;
+
+    // On a monotone ordinary row an omitted speed field leaves the stored
+    // coverage valid. Equal usage keeps the stored fee.
+    const storedCost = stored?.cost ?? 0;
+    const addedCost = delta.tokens || delta.messages ? delta.cost : 0;
+    ordinary.set(modelId, {
+      ...next,
+      cost: storedCost + addedCost,
+      ...(stored?.routes && { routes: stored.routes }),
+      ...(next.speedUsage === undefined && stored?.speedUsage && { speedUsage: stored.speedUsage }),
+    });
+    for (const field of usageCounts) knownGrowth[field] += delta[field];
+    knownGrowth.cost += addedCost;
+  }
+  // Conflicting deltas cannot all fit this cumulative snapshot. Leave the
+  // entire disputed allocation unresolved so model order cannot pick a winner.
+  if (knownGrowth.tokens > tokens || knownGrowth.messages > messages) {
+    ordinary.clear();
+    for (const field of usageCounts) knownGrowth[field] = 0;
+    knownGrowth.cost = 0;
+  }
+
+  const residualTokens = tokens - knownGrowth.tokens;
+  const residualMessages = messages - knownGrowth.messages;
+  let residualCost = 0;
+  if (residualTokens || residualMessages) {
+    let incomingOverlapCost = 0;
+    let incomingResidualCost = 0;
+    let storedOverlapCost = 0;
+    let storedResidualCost = 0;
+    for (const [modelId, model] of incomingModels) {
+      if (ordinary.has(modelId)) continue;
+      if (matchedRoutes.has(modelId) || overlappingModels.has(modelId)) {
+        incomingOverlapCost += model.cost;
+      } else {
+        incomingResidualCost += model.cost;
+      }
+    }
+    for (const [modelId, model] of previousModels) {
+      if (ordinary.has(modelId)) continue;
+      if (overlappingModels.has(modelId)) {
+        storedOverlapCost += model.cost;
+      } else {
+        storedResidualCost += model.cost;
+      }
+    }
+    // Previously attributed route fees only offset fees from overlapping
+    // keys. Previously saved unresolved fees still offset a replay.
+    const extraOverlapCost = Math.max(0, incomingOverlapCost - storedOverlapCost);
+    residualCost = Math.max(0, incomingResidualCost + extraOverlapCost - storedResidualCost);
+  }
+
+  let remaining = residualTokens;
+  const residual: ModelBreakdownData = {
+    tokens: residualTokens, messages: residualMessages, cost: residualCost,
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
   };
-  const route = onlyModel[0];
-  const singleRoute = incomingModels.length === 1 && previousRoutes.size === 1 &&
-    previousModels.filter(([, model]) => model.routes?.includes(route)).length === 1 &&
-    previousModels.every(([modelId, model]) => modelId === route || model.routes?.includes(route));
-  const models = { ...previous.models };
-  addModelBreakdown(models, singleRoute ? route : "unknown", growth);
+  for (const field of tokenParts) {
+    const added = Math.max(0, (incoming[field] ?? 0) - (previous[field] ?? 0) - knownGrowth[field]);
+    residual[field] = Math.min(remaining, added);
+    remaining -= residual[field];
+  }
+
+  const models = { ...previous.models, ...Object.fromEntries(ordinary) };
+  if (residualTokens || residualMessages) {
+    const unresolvedKeys = [...incomingKeys].filter((modelId) => !ordinary.has(modelId));
+    const [route] = unresolvedKeys;
+    const singleRoute = unresolvedKeys.length === 1 &&
+      matchedRoutes.has(route) &&
+      overlappingModels.size === 1 &&
+      previousModels.every(([modelId, model]) =>
+        ordinary.has(modelId) || modelId === route ||
+        (model.routes?.length === 1 && model.routes[0] === route)
+      );
+    addModelBreakdown(models, singleRoute ? route : "unknown", residual);
+  }
   return withDerivedProvenance({
     ...previous,
-    tokens: previous.tokens + growth.tokens,
-    messages: previous.messages + growth.messages,
-    cost: previous.cost + growth.cost,
-    input: previous.input + growth.input,
-    output: previous.output + growth.output,
-    cacheRead: previous.cacheRead + growth.cacheRead,
-    cacheWrite: previous.cacheWrite + growth.cacheWrite,
-    reasoning: (previous.reasoning ?? 0) + growth.reasoning,
+    tokens: incoming.tokens,
+    messages: previous.messages + messages,
+    cost: previous.cost + knownGrowth.cost + residual.cost,
+    input: previous.input + knownGrowth.input + residual.input,
+    output: previous.output + knownGrowth.output + residual.output,
+    cacheRead: previous.cacheRead + knownGrowth.cacheRead + residual.cacheRead,
+    cacheWrite: previous.cacheWrite + knownGrowth.cacheWrite + residual.cacheWrite,
+    reasoning: (previous.reasoning ?? 0) + knownGrowth.reasoning + residual.reasoning,
     models,
   });
 }
