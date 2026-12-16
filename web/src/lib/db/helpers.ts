@@ -395,6 +395,35 @@ function hasCompleteTokenUsage(usage: UsageCounts): boolean {
     tokenParts.reduce((total, field) => total + usage[field], 0) === usage.tokens;
 }
 
+// Each listed route needs a nonzero message from each model that lists it.
+function requiredRouteUsage(
+  model: ModelBreakdownData,
+  incoming: Record<string, ModelBreakdownData>,
+  saturatedRoutes: Map<string, UsageCounts>,
+): UsageCounts {
+  const required = { ...emptyUsage };
+  for (const route of new Set(model.routes)) {
+    const row = Object.hasOwn(incoming, route) ? incoming[route] : undefined;
+    const capacity = saturatedRoutes.get(route);
+    const usage = row && hasCompleteTokenUsage(row) ? row : undefined;
+    required.messages++;
+    let routeTokens = 0;
+    for (const field of tokenParts) {
+      // If every message on a legacy route is required, subtract what the
+      // other models can hold. Otherwise even the mix of historical parts
+      // is unknown, except on a route containing only one token part.
+      if (!usage) continue;
+      const minimum = capacity
+        ? Math.max(0, usage[field] - (capacity[field] - model[field]))
+        : Number(usage[field] === usage.tokens);
+      required[field] += minimum;
+      routeTokens += minimum;
+    }
+    required.tokens += Math.max(1, routeTokens);
+  }
+  return required;
+}
+
 // A served model may aggregate direct traffic and several routes. If models
 // share a route, its legacy row can only cover the combined history once.
 function firstLegacyCodexBasis(
@@ -406,10 +435,14 @@ function firstLegacyCodexBasis(
   const keysByModel = new Map<string, string[]>();
   const models = new Map(previous);
   const pending = new Set(models.keys());
-  const requiredRoutes = new Set<string>();
+  const requiredModelsByRoute = new Map<string, ModelBreakdownData[]>();
   for (const [modelId, model] of previous) {
     const routes = new Set(model.routes ?? []);
-    for (const route of routes) requiredRoutes.add(route);
+    for (const route of routes) {
+      const owners = requiredModelsByRoute.get(route);
+      if (owners) owners.push(model);
+      else requiredModelsByRoute.set(route, [model]);
+    }
     // Each requested route accounts for at least one message. When those
     // messages already exhaust the row, a direct request cannot overlap it.
     if (model.messages > routes.size || !routes.size) routes.add(modelId);
@@ -422,8 +455,22 @@ function firstLegacyCodexBasis(
     }
   }
 
-  const groupedGrowth = { ...emptyUsage };
   let complete = !pending.has("unknown");
+  const saturatedRoutes = new Map<string, UsageCounts>();
+  for (const [key, owners] of requiredModelsByRoute) {
+    const row = Object.hasOwn(incoming, key) ? incoming[key] : undefined;
+    if (!row || !hasCompleteTokenUsage(row) || !owners.every(hasCompleteTokenUsage)) continue;
+    if (row.messages < owners.length) complete = false;
+    if (row.messages !== owners.length) continue;
+    const capacity = { ...emptyUsage };
+    for (const owner of owners) {
+      for (const field of tokenParts) capacity[field] += owner[field];
+    }
+    if (tokenParts.some((field) => capacity[field] < row[field])) complete = false;
+    saturatedRoutes.set(key, capacity);
+  }
+
+  const groupedGrowth = { ...emptyUsage };
   for (const modelId of pending) {
     const group = [modelId];
     let modelCount = 0;
@@ -447,7 +494,7 @@ function firstLegacyCodexBasis(
 
     const matching = [...keys].filter((key) => {
       if (!Object.hasOwn(incoming, key)) return false;
-      if (requiredRoutes.has(key)) return true;
+      if (requiredModelsByRoute.has(key)) return true;
 
       const row = incoming[key];
       if (!hasCompleteTokenUsage(row)) return true;
@@ -458,7 +505,11 @@ function firstLegacyCodexBasis(
         // A single Codex usage message carries all its parts together.
         // With several messages, even a partial overlap may be historical.
         if (row.messages === 1) {
-          return tokenParts.every((field) => row[field] <= model[field]);
+          const required = requiredRouteUsage(model, incoming, saturatedRoutes);
+          const remainingMessages = model.messages - 1 - required.messages;
+          return remainingMessages >= 0 &&
+            model.tokens - row.tokens >= required.tokens + remainingMessages &&
+            tokenParts.every((field) => model[field] - row[field] >= required[field]);
         }
         return tokenParts.some((field) => row[field] > 0 && model[field] > 0);
       });

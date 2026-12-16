@@ -422,6 +422,81 @@ describe("model route metadata", () => {
     });
   }
 
+  test("first legacy growth reserves the mandatory route and other nonzero messages", () => {
+    const fixedRoute = contrib("codex", "group/fixed", 0, 0, 1, { tokens: splitUsage({ input: 3 }), cost: 0 });
+    const flexibleRoute = contrib("codex", "group/flexible", 0, 0, 2, { tokens: splitUsage({ input: 1, output: 2 }), cost: 0 });
+    const stored = contrib("codex", "gpt-5", 0, 0, 3, {
+      tokens: splitUsage({ input: 4, output: 2 }),
+      cost: 0.0004, routes: [fixedRoute.modelId, flexibleRoute.modelId],
+    });
+    const initial = aggregate([stored]);
+    const merge = (previous: Record<string, ClientBreakdownData>, rows: Contribution[]) =>
+      mergeClientBreakdownsWithRegressionGuard(
+        JSON.parse(JSON.stringify(previous)), aggregate(rows), new Set(["codex"]),
+      ).merged;
+
+    for (let input = 0; input <= 4; input++) {
+      for (let output = 0; output <= 2; output++) {
+        if (!input && !output) continue;
+        const direct = contrib("codex", "gpt-5", 0, 0, 1, { tokens: splitUsage({ input, output }), cost: 0.0003 });
+        const rows = [fixedRoute, flexibleRoute, direct];
+        // Try each nonzero message that could have been one of the historical
+        // records on the flexible route. The fixed route has exactly one.
+        const possibleHistory = [[1, 0], [0, 1], [1, 1], [0, 2]].some(([pastInput, pastOutput]) =>
+          3 + input + pastInput === 4 && output + pastOutput === 2
+        );
+        const result = merge(initial, rows);
+        expect(result.codex.models.unknown, JSON.stringify(direct.tokens)).toMatchObject({
+          tokens: input + output, messages: 1, cost: possibleHistory ? 0 : direct.cost,
+        });
+        expect(merge(initial, [...rows].reverse())).toEqual(result);
+        expect(merge(result, rows)).toEqual(result);
+        if (!possibleHistory) expect(merge(merge(initial, [fixedRoute, flexibleRoute]), rows)).toEqual(result);
+      }
+    }
+  });
+
+  for (const [name, routeMessages, directInput, directOutput, priceProven] of [
+    ["entire history leaves no token for another message", 2, 100, 20, true],
+    ["one token exactly fits the remaining message", 2, 99, 20, false],
+    ["two remaining messages cannot share one token", 3, 99, 20, true],
+    ["two remaining messages can each use one token", 3, 98, 20, false],
+  ] as const) {
+    test(`first legacy growth checks remaining message capacity: ${name}`, () => {
+      const route = contrib("codex", "group/a", 0, 0, routeMessages, {
+        tokens: splitUsage({ input: 100, output: 20 }), cost: 0,
+      });
+      const stored = { ...route, modelId: "gpt-5", cost: 0.0004, routes: [route.modelId] };
+      const direct = contrib("codex", "gpt-5", 0, 0, 1, {
+        tokens: splitUsage({ input: directInput, output: directOutput }), cost: 0.0004,
+      });
+      const result = mergeClientBreakdownsWithRegressionGuard(
+        aggregate([stored]), aggregate([route, direct]), new Set(["codex"]),
+      ).merged.codex;
+      expect(result.cost).toBeCloseTo(priceProven ? 0.0008 : 0.0004, 10);
+    });
+  }
+
+  for (const [directInput, priceProven] of [[2, false], [3, true]] as const) {
+    test(`first legacy growth reserves the forced share of a shared route: ${directInput}`, () => {
+      const route = contrib("codex", "group/shared", 0, 0, 2, { tokens: splitUsage({ input: 5 }), cost: 0 });
+      const otherRoute = contrib("codex", "group/other", 0, 0, 3, { tokens: splitUsage({ input: 2, output: 2 }), cost: 0 });
+      const stored = contrib("codex", "gpt-5", 0, 0, 3, {
+        tokens: splitUsage({ input: 4, output: 1 }), cost: 0.0004, routes: [route.modelId, otherRoute.modelId],
+      });
+      const peer = contrib("codex", "gpt-5-mini", 0, 0, 2, {
+        tokens: splitUsage({ input: 3, output: 1 }), cost: 0.0002, routes: [route.modelId, otherRoute.modelId],
+      });
+      // The shared route is saturated. At least two of the shared route's input
+      // tokens must belong to gpt-5, since its peer has at most three.
+      const direct = contrib("codex", "gpt-5", 0, 0, 1, { tokens: splitUsage({ input: directInput }), cost: 0.0003 });
+      const result = mergeClientBreakdownsWithRegressionGuard(
+        aggregate([stored, peer]), aggregate([route, otherRoute, direct]), new Set(["codex"]),
+      ).merged.codex;
+      expect(result.cost).toBeCloseTo(priceProven ? 0.0009 : 0.0006, 10);
+    });
+  }
+
   test("a new legacy quote at unchanged usage anchors only future growth", () => {
     const first = aggregate([routed(["auto/a"])]);
     const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };
