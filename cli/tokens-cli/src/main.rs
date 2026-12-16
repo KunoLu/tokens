@@ -4237,8 +4237,9 @@ mod submit_payload_tests {
             ..Default::default()
         };
         assert!(resolve_submit_replacement(true, None, &dates).is_err());
-        assert!(resolve_submit_replacement(true, Some(&selected), &DateRangeFlags::default())
-            .is_err());
+        assert!(
+            resolve_submit_replacement(true, Some(&selected), &DateRangeFlags::default()).is_err()
+        );
         assert!(resolve_submit_replacement(false, Some(&selected), &dates)
             .unwrap()
             .is_none());
@@ -4247,7 +4248,10 @@ mod submit_payload_tests {
         let body: serde_json::Value =
             serde_json::from_slice(&submit_request_body(&payload).unwrap()).unwrap();
         let manifest = body["clientManifest"]["clients"].as_array().unwrap();
-        let codex = manifest.iter().find(|entry| entry["client"] == "codex").unwrap();
+        let codex = manifest
+            .iter()
+            .find(|entry| entry["client"] == "codex")
+            .unwrap();
         assert_eq!(codex["parserRevision"], 4);
         assert_eq!(
             codex["coverage"],
@@ -4256,7 +4260,9 @@ mod submit_payload_tests {
                 "missingData": "tombstone"
             })
         );
-        assert!(manifest.iter().all(|entry| entry == codex || entry.get("coverage").is_none()));
+        assert!(manifest
+            .iter()
+            .all(|entry| entry == codex || entry.get("coverage").is_none()));
     }
 
     #[test]
