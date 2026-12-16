@@ -350,7 +350,7 @@ describe("model route metadata", () => {
     });
   }
 
-  for (const topology of ["shared", "multiple", "partial overlap", "missing history"] as const) {
+  for (const topology of ["shared", "multiple", "partial overlap", "missing history", "short history"] as const) {
     test(`first legacy growth prices only provably new rows within a ${topology} component`, () => {
       const routeKey = "group/shared";
       const row = (id: string, parts: Partial<Contribution["tokens"]>, messages: number, cost: number,
@@ -360,10 +360,14 @@ describe("model route metadata", () => {
         row("gpt-5-mini", { output: 90 }, 2, 0.0009, [routeKey]),
       ]);
       const usesSamePart = topology === "partial overlap";
-      const missingHistory = topology === "missing history";
+      const missingHistory = topology === "missing history" || topology === "short history";
       const before = row(routeKey, { input: 100, output: 90 }, 4, 0);
-      const route = { ...before, messages: missingHistory ? 3 : 4 };
-      const direct = row("gpt-5", { input: usesSamePart ? 1 : 0, output: 20 }, 1, 0.0002);
+      const route = {
+        ...before,
+        messages: topology === "missing history" ? 3 : 4,
+        tokens: topology === "short history" ? splitUsage({ input: 99, output: 90 }) : before.tokens,
+      };
+      const direct = row("gpt-5", { input: 1, output: 20 }, usesSamePart ? 2 : 1, 0.0002);
       const second = row("gpt-5-mini", { input: 20 }, 1, 0.0001);
       const independent = row("auto/paid", { input: 80, output: 8 }, 1, 0.00024);
       const rows = [route, direct, independent];
@@ -381,6 +385,40 @@ describe("model route metadata", () => {
       expect(merge(initial, [...rows].reverse())).toEqual(result);
       expect(merge(result, [...rows].reverse())).toEqual(result);
       if (!missingHistory && !usesSamePart) expect(merge(merge(initial, [before]), rows)).toEqual(result);
+    });
+  }
+
+  for (const [name, historical, addition, messages, priceProven] of [
+    ["missing output", { input: 100 }, { input: 20, output: 20 }, 1, true],
+    ["missing input", { output: 100 }, { input: 20, output: 20 }, 1, true],
+    ["insufficient output", { input: 100, output: 19 }, { input: 20, output: 20 }, 1, true],
+    ["insufficient cache writes", { cacheWrite: 19 }, { cacheWrite: 20 }, 1, true],
+    ["exact output is possible overlap", { input: 100, output: 20 }, { input: 20, output: 20 }, 1, false],
+    ["multiple messages can overlap in part", { input: 100 }, { input: 20, output: 20 }, 2, false],
+    ["missing message count", { input: 100 }, { input: 20, output: 20 }, 0, false],
+  ] as const) {
+    test(`first legacy mixed direct usage: ${name}`, () => {
+      const route = contrib("codex", "group/a", 0, 0, 2, { tokens: splitUsage(historical), cost: 0 });
+      const stored = contrib("codex", "gpt-5", 0, 0, 2, {
+        tokens: route.tokens, cost: 0.0002, routes: ["group/a"],
+      });
+      const direct = contrib("codex", "gpt-5", 0, 0, messages, {
+        tokens: splitUsage(addition), cost: 0.00024,
+      });
+      const initial = aggregate([stored]);
+      const merge = (previous: Record<string, ClientBreakdownData>, ...rows: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          JSON.parse(JSON.stringify(previous)), aggregate(rows), new Set(["codex"]),
+        ).merged;
+      const result = merge(initial, route, direct);
+      const addedTokens = Object.values(direct.tokens).reduce((sum, count) => sum + count, 0);
+      expect(result.codex.models["gpt-5"]).toEqual(initial.codex.models["gpt-5"]);
+      expect(result.codex.models.unknown).toMatchObject({
+        ...direct.tokens, tokens: addedTokens, messages, cost: priceProven ? direct.cost : 0,
+      });
+      expect(merge(initial, direct, route)).toEqual(result);
+      expect(merge(result, direct, route)).toEqual(result);
+      if (priceProven) expect(merge(merge(initial, route), direct, route)).toEqual(result);
     });
   }
 

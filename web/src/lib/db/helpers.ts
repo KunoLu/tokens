@@ -449,15 +449,18 @@ function firstLegacyCodexBasis(
       if (!Object.hasOwn(incoming, key)) return false;
       if (requiredRoutes.has(key)) return true;
 
-      // Each emitted Codex usage message has tokens. An optional direct key
-      // with disjoint token parts cannot contain a message from any model
-      // that could have submitted under that key.
       const row = incoming[key];
       if (!hasCompleteTokenUsage(row)) return true;
       return (modelsByKey.get(key) ?? []).some((member) => {
         const model = models.get(member)!;
-        return !hasCompleteTokenUsage(model) ||
-          tokenParts.some((field) => row[field] > 0 && model[field] > 0);
+        if (!hasCompleteTokenUsage(model)) return true;
+
+        // A single Codex usage message carries all its parts together.
+        // With several messages, even a partial overlap may be historical.
+        if (row.messages === 1) {
+          return tokenParts.every((field) => row[field] <= model[field]);
+        }
+        return tokenParts.some((field) => row[field] > 0 && model[field] > 0);
       });
     });
     if (matching.length === 1) {
