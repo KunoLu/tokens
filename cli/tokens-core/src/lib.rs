@@ -2880,7 +2880,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 message_cache::CacheIdentity::for_client(ClientId::Vibe),
                 path,
                 &source_cache,
-                pricing,
+                None,
                 message_cache::SourceFingerprint::check_vibe_path_samples_only,
                 sessions::vibe::parse_vibe_session,
             )
@@ -2892,7 +2892,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
         outcome.messages
     });
-    all_messages.extend(sessions::vibe::dedup_session_copies(vibe_messages));
+    let mut merged_vibe_messages = sessions::vibe::dedup_session_copies(vibe_messages);
+    apply_pricing_to_messages(&mut merged_vibe_messages, pricing);
+    all_messages.extend(merged_vibe_messages);
 
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
@@ -14584,6 +14586,161 @@ mod tests {
         let fresh_cache = tempfile::TempDir::new().unwrap();
         point_cache_home(&mut cache_env, fresh_cache.path());
         assert_eq!(scan(&[&original, &archive]), expected);
+    }
+
+    #[test]
+    #[serial]
+    fn vibe_prices_duplicate_usage_from_attribution_independent_of_manifest_date() {
+        let home = tempfile::TempDir::new().unwrap();
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let mut cache_env = redirect_cache_home(cache_home.path());
+        let original = home.path().join("z-original");
+        let archive = home.path().join("a-archive");
+        let write = |root: &Path, session: &str, config: serde_json::Value, dated: bool| {
+            let dir = root.join(session);
+            std::fs::create_dir_all(dir.join("journal")).unwrap();
+            std::fs::write(
+                dir.join("meta.json"),
+                serde_json::json!({
+                    "session_id": session, "start_time": "2026-12-01T10:00:00Z", "config": config,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("journal/1.jsonl"),
+                r#"{"type":"action_result","record_sha256":"shared-hash","payload":{"result":{"result":{"usage":{"input_tokens":100,"output_tokens":10}}}}}"#,
+            )
+            .unwrap();
+            if dated {
+                std::fs::create_dir_all(dir.join("generations/1")).unwrap();
+                std::fs::write(dir.join("generations/1/manifest.json"),
+                    r#"{"created_at":"2026-12-02T10:00:00Z","recovery_journal_segment":{"path":"journal/1.jsonl"}}"#).unwrap();
+            }
+        };
+        let gpt = || serde_json::json!({"model_name":"gpt-5"});
+        write(&original, "same", gpt(), false);
+        write(
+            &archive,
+            "same",
+            serde_json::json!({"active_model":"private-alias"}),
+            true,
+        );
+        let price = pricing::PricingService::new(
+            [
+                ("openai/gpt-5", 0.00000125, 0.000010),
+                ("azure/gpt-5", 0.0000025, 0.000020),
+            ]
+            .into_iter()
+            .map(|(model, input, output)| {
+                (
+                    model.to_string(),
+                    pricing::ModelPricing {
+                        input_cost_per_token: Some(input),
+                        output_cost_per_token: Some(output),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+            HashMap::new(),
+        );
+        let scan = |roots: &[&std::path::PathBuf]| {
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [(
+                    "vibe".into(),
+                    roots.iter().map(|path| (*path).clone()).collect(),
+                )]
+                .into(),
+                ..Default::default()
+            };
+            parse_all_messages_with_pricing_with_env_strategy(
+                home.path().to_str().unwrap(),
+                &["vibe".into()],
+                Some(&price),
+                false,
+                &settings,
+            )
+        };
+        let check = |row: &UnifiedMessage, day: &str, model: &str, provider: &str, cost: f64| {
+            assert_eq!(
+                (
+                    row.date.as_str(),
+                    row.model_id.as_str(),
+                    row.provider_id.as_str()
+                ),
+                (day, model, provider)
+            );
+            assert_eq!(row.tokens.total(), 110);
+            assert!((row.cost - cost).abs() < 1e-12, "{} != {cost}", row.cost);
+        };
+        let check_shared = |roots: &[&std::path::PathBuf]| {
+            let messages = scan(roots);
+            assert_eq!(messages.len(), 1);
+            check(&messages[0], "2026-12-02", "gpt-5", "openai", 0.000225);
+        };
+        check_shared(&[&archive, &original]);
+        check_shared(&[&original, &archive]);
+
+        let mixed_cache = tempfile::TempDir::new().unwrap();
+        point_cache_home(&mut cache_env, mixed_cache.path());
+        let only_original = scan(&[&original]);
+        check(&only_original[0], "2026-12-01", "gpt-5", "openai", 0.000225);
+        check_shared(&[&original, &archive]);
+        let parked_original = home.path().join("parked-original");
+        std::fs::rename(&original, &parked_original).unwrap();
+        let only_archive = scan(&[&original, &archive]);
+        assert_eq!(only_archive.len(), 1);
+        check(&only_archive[0], "2026-12-02", "unknown", "unknown", 0.0);
+        std::fs::rename(&parked_original, &original).unwrap();
+        check_shared(&[&archive, &original]);
+
+        write(&original, "missing-model", gpt(), false);
+        write(
+            &archive,
+            "missing-model",
+            serde_json::json!({"provider":"azure"}),
+            true,
+        );
+        write(
+            &original,
+            "missing-provider",
+            serde_json::json!({"model_name":"local-r1","provider":"azure"}),
+            false,
+        );
+        write(
+            &archive,
+            "missing-provider",
+            serde_json::json!({"model_name":"local-r1"}),
+            true,
+        );
+        write(&original, "conflicting", gpt(), false);
+        write(
+            &archive,
+            "conflicting",
+            serde_json::json!({"model_name":"gpt-5","provider":"azure"}),
+            true,
+        );
+        write(&original, "unknown", serde_json::json!({}), false);
+        write(&archive, "unknown", serde_json::json!({}), true);
+        write(&archive, "independent", gpt(), false);
+        let messages = scan(&[&archive, &original]);
+        assert_eq!(messages.len(), 6);
+        for (id, day, model, provider, cost) in [
+            ("missing-model", "2026-12-02", "gpt-5", "openai", 0.000225),
+            ("missing-provider", "2026-12-02", "local-r1", "azure", 0.0),
+            ("conflicting", "2026-12-02", "gpt-5", "azure", 0.000450),
+            ("unknown", "2026-12-02", "unknown", "unknown", 0.0),
+            ("independent", "2026-12-01", "gpt-5", "openai", 0.000225),
+        ] {
+            check(
+                messages.iter().find(|row| row.session_id == id).unwrap(),
+                day,
+                model,
+                provider,
+                cost,
+            );
+        }
     }
 
     #[test]

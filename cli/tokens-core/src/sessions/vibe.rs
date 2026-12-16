@@ -172,19 +172,29 @@ pub(crate) fn dedup_session_copies(
             unique.push(message);
             continue;
         };
-        // A manifest outranks fallback metadata regardless of their dates.
-        let rank = (evidence != "manifest", message.timestamp);
+        // The manifest dates this record, even if its copy lacks attribution.
+        let time_rank = (evidence != "manifest", message.timestamp);
+        // Keep model and provider from one observation. Prefer a reported
+        // charge, then a known model and provider, with stable time tie-breaks.
+        let attribution_rank = (
+            !message.has_authoritative_cost(),
+            message.model_id == "unknown",
+            message.provider_id == "unknown",
+            time_rank,
+        );
         match copies.entry((message.session_id.clone(), hash.to_owned())) {
             Entry::Vacant(slot) => {
-                slot.insert((rank, unique.len()));
+                slot.insert((time_rank, attribution_rank, unique.len()));
                 unique.push(message);
             }
             Entry::Occupied(mut slot) => {
-                let (previous_rank, index) = slot.get_mut();
-                if rank < *previous_rank {
-                    *previous_rank = rank;
+                let (best_time, best_attribution, index) = slot.get_mut();
+                if attribution_rank < *best_attribution {
+                    *best_attribution = attribution_rank;
                     unique[*index] = message;
                 }
+                *best_time = (*best_time).min(time_rank);
+                unique[*index].set_timestamp(best_time.1);
             }
         }
     }
