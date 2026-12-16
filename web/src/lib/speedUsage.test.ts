@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { generateSubmissionHash, validateSubmission } from "./validation/submission";
 import {
   aggregateIncomingClientBreakdowns,
+  applyAuthoritativeClientCoverage,
   clientContributionToBreakdownData,
   mergeClientBreakdownsWithRegressionGuard,
   normalizeClientBreakdownAliases,
@@ -118,6 +119,17 @@ describe("model route metadata", () => {
   const routed = (routes?: unknown[], modelId = "gpt-5") =>
     contrib("codex", modelId, 100, 20, 1, { routes });
 
+  const aggregate = (clients: Contribution[]) => {
+    const result = validateSubmission(submission(clients));
+    expect(result.errors).toEqual([]);
+    return aggregateIncomingClientBreakdowns(result.data!.contributions[0].clients.map((client) => ({
+      client: client.client,
+      modelId: client.modelId,
+      breakdown: clientContributionToBreakdownData(client),
+      provenance: client.provenance,
+    })));
+  };
+
   test("accepts only bounded route identifiers and hashes them as a set", () => {
     for (const routes of [[1], ["group/"], ["gpt-5"], ["auto/x?key=y"], ["group/with spaces"],
       ["group/https://example.com"], ["auto/" + "x".repeat(128)], Array(65).fill("group/a")]) {
@@ -129,14 +141,65 @@ describe("model route metadata", () => {
     expect(tagged).toBe(hashOf([routed(["auto/openai/gpt-6.1:fast+", "group/a"])]));
   });
 
+  test("old Codex routing keys preserve confirmed history and keep the growth on the route", () => {
+    const stored = aggregate([{
+      ...routed(["group/a"]),
+      speedUsage: [{ speed: "fast", source: "reported", tokens: 136, messages: 1 }],
+    }]);
+    const legacy = (input: number) => aggregate([
+      contrib("codex", "group/a", input, 20, input === 100 ? 1 : 2, { cost: 0 }),
+    ]);
+    const clients = new Set(["codex"]);
+    const equal = mergeClientBreakdownsWithRegressionGuard(stored, legacy(100), clients).merged.codex;
+    expect(equal.models).toEqual(stored.codex.models);
+    const larger = mergeClientBreakdownsWithRegressionGuard(stored, legacy(250), clients).merged.codex;
+    expect(larger.models["gpt-5"]).toEqual(stored.codex.models["gpt-5"]);
+    expect(larger.models["group/a"]?.tokens).toBe(150);
+    expect(larger.tokens).toBe(286);
+    expect(larger.cost).toBe(0.5);
+    const hot = mergeClientBreakdownsWithRegressionGuard({codex: larger}, legacy(250), clients).merged.codex;
+    expect(hot.models).toEqual(larger.models);
+  });
+
+  test("mixed legacy route totals preserve the attributed rows without guessing a served model", () => {
+    const original = aggregate([
+      routed(["group/a", "auto/b"]),
+      routed(["group/a"], "gpt-5-mini"),
+      routed([], "gpt-4"),
+    ]);
+    const old = aggregate([
+      contrib("codex", "group/a", 220, 40, 2, { cost: 0 }),
+      contrib("codex", "auto/b", 100, 20, 1, { cost: 0 }),
+      contrib("codex", "gpt-4", 100, 20, 1),
+    ]);
+    const codex = new Set(["codex"]);
+    const result = mergeClientBreakdownsWithRegressionGuard(original, old, codex).merged;
+    for (const [modelId, model] of Object.entries(original.codex.models)) {
+      expect(result.codex.models[modelId]).toEqual(model);
+    }
+    expect(result.codex.models.unknown.tokens).toBe(old.codex.tokens - original.codex.tokens);
+    expect(result.codex.tokens).toBe(old.codex.tokens);
+    expect(result.codex.cost).toBe(original.codex.cost);
+
+    const explicit = aggregate([routed([], "group/a"), routed([], "auto/b"), routed([], "gpt-4")]);
+    const cleared = mergeClientBreakdownsWithRegressionGuard(original, explicit, codex).merged;
+    expect(cleared.codex.models).toEqual(explicit.codex.models);
+    const replaced = applyAuthoritativeClientCoverage(original, old, "2026-10-01", [
+      { client: "codex", parserRevision: 4, start: "2026-10-01", end: "2026-10-01" },
+    ]);
+    expect(mergeClientBreakdownsWithRegressionGuard(replaced.mergeBase, old, codex).merged).toEqual(old);
+  });
+
+  test("does not interpret Windows drive-relative paths as model, provider or route identifiers", () => {
+    for (const path of ["C:synthetic-private/usage.jsonl", "c:/private/usage.jsonl", "C:\\private\\usage.jsonl"]) {
+      expect(validateSubmission(submission([routed(undefined, path)])).errors).not.toEqual([]);
+      expect(validateSubmission(submission([{...routed(), providerId: path}])).errors).not.toEqual([]);
+    }
+    expect(validateSubmission(submission([routed(["group/C:private/file.jsonl"])])).errors).not.toEqual([]);
+    expect(validateSubmission(submission([routed(["auto/openai/gpt-6.1:fast+"], "openai/gpt-6.1:fast+")])).errors).toEqual([]);
+  });
+
   test("corrected history replaces the routing key without counting usage twice", () => {
-    const aggregate = (clients: Contribution[]) => {
-      const result = validateSubmission(submission(clients));
-      expect(result.errors).toEqual([]);
-      return aggregateIncomingClientBreakdowns(result.data!.contributions[0].clients.map((c) => ({
-        client: c.client, modelId: c.modelId, breakdown: clientContributionToBreakdownData(c),
-      })));
-    };
     const stored = aggregate([routed(undefined, "group/a")]);
     const corrected = aggregate([routed(["group/a"])]);
     const clients = new Set(["codex"]);

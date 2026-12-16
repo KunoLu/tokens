@@ -358,6 +358,61 @@ export function applyAuthoritativeClientCoverage(
   return { mergeBase, tombstonedClients };
 }
 
+// An old Codex snapshot may report an already attributed request under its
+// route key. With only daily aggregates, we can reconcile net growth but
+// cannot reconstruct which responses or served models account for it.
+function reconcileLegacyCodexRoutes(
+  previous: ClientBreakdownData,
+  incoming: ClientBreakdownData
+): ClientBreakdownData | undefined {
+  const incomingModels = Object.entries(incoming.models);
+  if (incomingModels.some(([, model]) => model.routes !== undefined)) return;
+  const previousModels = Object.entries(previous.models ?? {});
+  const previousRoutes = new Set(previousModels.flatMap(([, model]) => model.routes ?? []));
+  const [onlyModel] = incomingModels;
+  if (!incomingModels.some(([modelId]) => previousRoutes.has(modelId))) return;
+
+  const tokens = incoming.tokens - previous.tokens;
+  const messages = Math.max(0, incoming.messages - previous.messages);
+  const cost = Math.max(0, incoming.cost - previous.cost);
+  if (!tokens && !messages && !cost) return previous;
+
+  // If categories changed between scans, preserve stored categories and only
+  // carry the net increase from categories with observable growth.
+  let remaining = tokens;
+  const growthIn = (field: "input" | "output" | "cacheRead" | "cacheWrite" | "reasoning") => {
+    const added = Math.min(remaining, Math.max(0, (incoming[field] ?? 0) - (previous[field] ?? 0)));
+    remaining -= added;
+    return added;
+  };
+  const growth: ModelBreakdownData = {
+    tokens, messages, cost,
+    input: growthIn("input"),
+    output: growthIn("output"),
+    cacheRead: growthIn("cacheRead"),
+    cacheWrite: growthIn("cacheWrite"),
+    reasoning: growthIn("reasoning"),
+  };
+  const route = onlyModel[0];
+  const singleRoute = incomingModels.length === 1 && previousRoutes.size === 1 &&
+    previousModels.filter(([, model]) => model.routes?.includes(route)).length === 1 &&
+    previousModels.every(([modelId, model]) => modelId === route || model.routes?.includes(route));
+  const models = { ...previous.models };
+  addModelBreakdown(models, singleRoute ? route : "unknown", growth);
+  return withDerivedProvenance({
+    ...previous,
+    tokens: previous.tokens + growth.tokens,
+    messages: previous.messages + growth.messages,
+    cost: previous.cost + growth.cost,
+    input: previous.input + growth.input,
+    output: previous.output + growth.output,
+    cacheRead: previous.cacheRead + growth.cacheRead,
+    cacheWrite: previous.cacheWrite + growth.cacheWrite,
+    reasoning: (previous.reasoning ?? 0) + growth.reasoning,
+    models,
+  });
+}
+
 export function mergeClientBreakdownsWithRegressionGuard(
   existing: Record<string, ClientBreakdownData> | null | undefined,
   incoming: Record<string, ClientBreakdownData>,
@@ -418,6 +473,13 @@ export function mergeClientBreakdownsWithRegressionGuard(
     // Keep previously identified usage as a subset; only the added remainder
     // becomes Unknown. A new CLI's explicit [] can clear stale attribution.
     if (existingWithProvenance && incomingSchemaVersion === existingSchemaVersion) {
+      if (clientName === "codex") {
+        const reconciled = reconcileLegacyCodexRoutes(existingWithProvenance, nextClient);
+        if (reconciled) {
+          merged[clientName] = reconciled;
+          continue;
+        }
+      }
       nextClient.models = { ...nextClient.models };
       for (const [modelId, model] of Object.entries(nextClient.models)) {
         const previous = existingWithProvenance.models?.[modelId];

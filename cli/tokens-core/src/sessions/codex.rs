@@ -494,6 +494,7 @@ pub(crate) struct PendingUsage {
     response_key: String,
     compacted: bool,
     response_id: String,
+    turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -780,6 +781,7 @@ fn parse_codex_reader<R: BufRead>(
                                     response_key: rollout_response_key("codex", owner, response_id),
                                     compacted: false,
                                     response_id: response_id.to_owned(),
+                                    turn_id: payload.turn_id.clone(),
                                 }
                             })
                     };
@@ -1174,18 +1176,34 @@ fn parse_codex_reader<R: BufRead>(
                             state.last_accepted_token_timestamp_ms = Some(timestamp_ms);
                         }
                     }
-                    let response_id = if client == "codex" {
-                        compaction.or_else(|| {
-                            record.as_ref().filter(|record| {
-                                !record.compacted && last_usage == Some(record.totals)
+                    let response_claim = if client == "codex" {
+                        compaction
+                            .or_else(|| {
+                                record.as_ref().filter(|record| {
+                                    !record.compacted && last_usage == Some(record.totals)
+                                })
                             })
-                        }).map(|record| record.response_id.clone())
+                            .map(|record| {
+                                let mut turns = [
+                                    state.current_turn_id.as_deref(),
+                                    payload.turn_id.as_deref(),
+                                    record.turn_id.as_deref(),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .filter(|turn| !turn.is_empty());
+                                let turn_conflict =
+                                    turns.next().is_some_and(|first| turns.any(|turn| turn != first));
+                                // A second rollout copy must not revive an ID
+                                // that an accepted copy linked to the wrong turn.
+                                ResponseClaim { id: record.response_id.clone(), turn_conflict }
+                            })
                     } else {
                         None
                     };
                     if model.is_some() {
                         message.dedup_key = Some(identity.into_key(&message));
-                        record_response(&mut state.turn_coverage.responses, &message, response_id);
+                        record_response(&mut state.turn_coverage.responses, &message, response_claim);
                         messages.push(message);
                         if parsed_timestamp.is_none() {
                             fallback_timestamp_indices.push(messages.len() - 1);
@@ -1194,7 +1212,7 @@ fn parse_codex_reader<R: BufRead>(
                         pending_model_messages.push(PendingModelMessage {
                             message,
                             identity: identity.into_owned(),
-                            response_id,
+                            response_claim,
                             used_fallback_timestamp: parsed_timestamp.is_none(),
                             infer_provider: state.session_provider.is_none(),
                         });
@@ -1620,10 +1638,15 @@ impl TokenCountIdentity<'_> {
     }
 }
 
+struct ResponseClaim {
+    id: String,
+    turn_conflict: bool,
+}
+
 struct PendingModelMessage {
     message: UnifiedMessage,
     identity: TokenCountIdentity<'static>,
-    response_id: Option<String>,
+    response_claim: Option<ResponseClaim>,
     used_fallback_timestamp: bool,
     infer_provider: bool,
 }
@@ -1631,10 +1654,10 @@ struct PendingModelMessage {
 fn record_response(
     responses: &mut super::magpie::Responses,
     message: &UnifiedMessage,
-    response_id: Option<String>,
+    response_claim: Option<ResponseClaim>,
 ) {
-    if let (Some(key), Some(id)) = (&message.dedup_key, response_id) {
-        responses.record(key.clone(), id);
+    if let (Some(key), Some(claim)) = (&message.dedup_key, response_claim) {
+        responses.record(key.clone(), claim.id, claim.turn_conflict);
     }
 }
 
@@ -1649,7 +1672,7 @@ fn flush_pending_model_messages(
     for PendingModelMessage {
         mut message,
         identity,
-        response_id,
+        response_claim,
         used_fallback_timestamp,
         infer_provider,
     } in pending_model_messages.drain(..)
@@ -1665,7 +1688,7 @@ fn flush_pending_model_messages(
             }
         }
         message.dedup_key = Some(identity.into_key(&message));
-        record_response(responses, &message, response_id);
+        record_response(responses, &message, response_claim);
         messages.push(message);
         if used_fallback_timestamp {
             fallback_timestamp_indices.push(messages.len() - 1);

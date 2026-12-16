@@ -10409,6 +10409,25 @@ mod tests {
             .0
             .is_empty());
 
+        // See “Magpie 的异常账本行也参与响应去重” in local-client-usage.feature.
+        for bad_field in [r#""err":null"#, r#""status":"200""#] {
+            let invalid = first.replace(r#""status":200"#, bad_field);
+            for (left, right) in [(first, invalid.as_str()), (invalid.as_str(), first)] {
+                std::fs::write(&ledger, format!("{left}\n{right}\n")).unwrap();
+                assert!(scan()[0].route.is_none(), "{bad_field}");
+            }
+        }
+        for field in ["served", "provider"] {
+            let unsafe_row = serde_json::json!({
+                "agent": "codex", "status": 200, "response_id": "first",
+                "req": "group/auto-gpt-5", "provider": "openai", "model": "gpt-5"
+            });
+            let mut unsafe_row = unsafe_row;
+            unsafe_row[field] = "C:synthetic-private/usage.jsonl".into();
+            std::fs::write(&ledger, format!("{unsafe_row}\n")).unwrap();
+            assert_eq!(scan()[0].model_id, "group/auto-gpt-5");
+        }
+
         // Retain prior response evidence when appending to a cached rollout.
         let rollout = dir.join("session.jsonl");
         let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
@@ -10431,6 +10450,64 @@ mod tests {
         std::fs::remove_file(&ledger).unwrap();
         assert!(scan().iter().all(|m| m.model_id == "group/auto-gpt-5" && m.cost == 0.0));
 
+    }
+
+    // See “Codex 不跨有冲突的轮次关联响应” in local-client-usage.feature.
+    #[test]
+    #[serial_test::serial]
+    fn magpie_requires_consistent_turn_evidence_on_cached_rollout_append() {
+        let cache = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(cache.path());
+        let home = tempfile::tempdir().unwrap();
+        let dir = client_scan_root(home.path(), ClientId::Codex);
+        let ledger = home.path().join(".config/magpie/usage.jsonl");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let route = "group/test";
+        for (index, (current, recorded, counted, known)) in [
+            (Some("a"), Some("b"), None, false),
+            (Some("a"), Some("a"), Some("b"), false),
+            (None, Some("a"), Some("b"), false),
+            (Some("a"), None, Some("b"), false),
+            (Some("a"), Some("a"), Some("a"), true),
+            (None, None, None, true),
+        ].into_iter().enumerate() {
+            use std::io::Write;
+            let rollout = dir.join("session.jsonl");
+            let record = format!("response-{index}");
+            let append = |kind, mut payload: serde_json::Value, turn: Option<&str>| {
+                if let Some(turn) = turn {
+                    payload["turn_id"] = turn.into();
+                }
+                serde_json::json!({"type": kind, "payload": payload})
+            };
+            let context = append("turn_context", serde_json::json!({"model": route}), current);
+            let usage = serde_json::json!({"input_tokens": 100, "output_tokens": 10});
+            let identity = append("token_usage_record", serde_json::json!({
+                "response_id": record, "usage": usage
+            }), recorded);
+            std::fs::write(&rollout, format!("{context}\n{identity}\n")).unwrap();
+            let entry = serde_json::json!({
+                "response_id": record, "agent": "codex", "status": 200,
+                "req": route, "model": "gpt-5", "provider": "openai"
+            });
+            std::fs::write(&ledger, format!("{entry}\n")).unwrap();
+            let scan = || parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(), &["codex".into()], None,
+            );
+            assert!(scan().is_empty());
+            let count = append("event_msg", serde_json::json!({
+                "type": "token_count",
+                "info": {"total_token_usage": usage, "last_token_usage": usage}
+            }), counted);
+            let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+            writeln!(file, "{count}").unwrap();
+            for messages in [scan(), scan()] {
+                assert_eq!(messages.len(), 1);
+                assert_eq!(messages[0].tokens.total(), 110);
+                assert_eq!(messages[0].model_id, if known { "gpt-5" } else { route });
+            }
+        }
     }
 
     #[test]

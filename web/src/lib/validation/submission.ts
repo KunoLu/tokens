@@ -116,10 +116,18 @@ const CcMirrorSourceSchema = z.string().regex(
 );
 const SourceSchema = z.union([z.enum(SUPPORTED_CLIENT_TYPES), CcMirrorSourceSchema]);
 
+function hasDrivePath(value: string): boolean {
+  return /(?:^|[\\/])[a-z]:/i.test(value);
+}
+
+const PublicIdentifierSchema = z.string().refine((value) => !hasDrivePath(value), {
+  message: "Windows drive paths are not public identifiers",
+});
+
 const ClientContributionSchema = z.object({
   client: SourceSchema,
-  modelId: z.string().min(1),
-  providerId: z.string().optional(),
+  modelId: z.string().min(1).pipe(PublicIdentifierSchema),
+  providerId: PublicIdentifierSchema.optional(),
   tokens: TokenBreakdownSchema,
   cost: NonNegativeNumberSchema,
   messages: NonNegativeIntegerSchema,
@@ -127,7 +135,7 @@ const ClientContributionSchema = z.object({
   speedUsage: z.array(SpeedUsageSchema).max(MAX_SPEED_USAGE_ENTRIES).optional(),
   // Route identifiers use the same segment grammar as the local Magpie parser.
   routes: z.array(z.string().max(128).regex(/^(group|auto)\/[A-Za-z0-9._/:+-]+$/).refine((route) =>
-    route.split("/").every((segment) => segment !== "" && segment !== "." &&
+    !hasDrivePath(route) && route.split("/").every((segment) => segment !== "" && segment !== "." &&
       segment !== ".." && !segment.endsWith(":"))
   ))
     .max(64).transform((routes) => [...new Set(routes)].sort()).optional(),

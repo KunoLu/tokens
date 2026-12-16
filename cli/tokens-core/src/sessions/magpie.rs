@@ -36,7 +36,6 @@ pub(crate) fn is_route(model: &str) -> bool {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Record {
-    response_id: String,
     agent: String,
     source: String,
     status: u16,
@@ -54,6 +53,7 @@ fn identifier(value: &str) -> bool {
         && value.split("/").all(|segment| {
             !matches!(segment, "" | "." | "..")
                 && !segment.ends_with(":")
+                && !matches!(segment.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
                 && segment
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"-._:+".contains(&c))
@@ -182,18 +182,28 @@ fn invalid_ledger_rows_keep_the_requested_route() {
 /// Rollout copies share a dedup key. Conflicting evidence for the same key
 /// must stay ambiguous across cache hits, appends and cross-file merges.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Responses(HashMap<String, BTreeSet<String>>);
+pub(crate) struct Responses(HashMap<String, ResponseEvidence>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ResponseEvidence {
+    ids: BTreeSet<String>,
+    turn_conflict: bool,
+}
 
 impl Responses {
-    pub fn record(&mut self, key: String, id: String) {
+    pub fn record(&mut self, key: String, id: String, turn_conflict: bool) {
+        let evidence = self.0.entry(key).or_default();
         if !id.trim().is_empty() {
-            self.0.entry(key).or_default().insert(id);
+            evidence.ids.insert(id);
         }
+        evidence.turn_conflict |= turn_conflict;
     }
 
     pub fn merge(&mut self, other: Self) {
-        for (key, ids) in other.0 {
-            self.0.entry(key).or_default().extend(ids);
+        for (key, other) in other.0 {
+            let evidence = self.0.entry(key).or_default();
+            evidence.ids.extend(other.ids);
+            evidence.turn_conflict |= other.turn_conflict;
         }
     }
 
@@ -216,13 +226,15 @@ impl Responses {
         let path = config.join("magpie/usage.jsonl");
         let mut candidates = HashMap::new();
         for (index, message) in messages.iter().enumerate() {
-            let Some(ids) = message.dedup_key.as_ref().and_then(|key| self.0.get(key)) else {
+            let Some(evidence) = message.dedup_key.as_ref().and_then(|key| self.0.get(key)) else {
                 continue;
             };
             // Keep conflicting IDs in the exclusion set even if this message
             // cannot be attributed. A different message may also claim one.
-            let eligible = ids.len() == 1 && is_route(&message.model_id);
-            for id in ids {
+            let eligible = !evidence.turn_conflict
+                && evidence.ids.len() == 1
+                && is_route(&message.model_id);
+            for id in &evidence.ids {
                 candidates
                     .entry(id.as_str())
                     .and_modify(|slot| *slot = None)
@@ -240,14 +252,18 @@ impl Responses {
         };
         let mut matches = HashMap::new();
         let result = super::utils::read_json_lines(&mut BufReader::new(file), &mut |_, line| {
-            let Ok(row) = serde_json::from_str::<Record>(line) else {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 return;
             };
-            if let Some(&Some(index)) = candidates.get(row.response_id.as_str()) {
+            let Some(id) = value.get("response_id").and_then(serde_json::Value::as_str) else {
+                return;
+            };
+            if let Some(&Some(index)) = candidates.get(id) {
+                // Even an unusable row rules out a unique response match.
                 matches
                     .entry(index)
                     .and_modify(|slot| *slot = None)
-                    .or_insert(Some(row));
+                    .or_insert_with(|| serde_json::from_value::<Record>(value).ok());
             }
         });
         // A read failure can hide a second record for a response ID.
@@ -260,4 +276,21 @@ impl Responses {
             }
         }
     }
+}
+
+
+#[test]
+fn conflicting_rollout_copy_vetoes_response_in_either_merge_order() {
+    let mut accepted = Responses::default();
+    accepted.record("dedup".into(), "same-id".into(), false);
+    let mut conflicting = Responses::default();
+    conflicting.record("dedup".into(), "same-id".into(), true);
+
+    let mut reverse = conflicting.clone();
+    reverse.merge(accepted.clone());
+    accepted.merge(conflicting);
+
+    assert_eq!(accepted, reverse);
+    assert!(accepted.0["dedup"].turn_conflict);
+    assert_eq!(accepted.0["dedup"].ids, BTreeSet::from(["same-id".to_string()]));
 }

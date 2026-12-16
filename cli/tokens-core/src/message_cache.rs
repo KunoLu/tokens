@@ -888,7 +888,7 @@ fn related_fingerprint_metadata_matches(
 }
 
 // Only Codex entries carry this state. Its parser version must change with
-// the wire layout so read_shard rejects old state before decoding the payload,
+// a released wire layout so read_shard rejects old state before decoding the payload,
 // including when migrating a legacy message layout for other namespaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CodexIncrementalCache {
@@ -2591,7 +2591,7 @@ impl SourceMessageCache {
             return;
         }
 
-        let parser_dir = shard_root.join(namespace);
+        let parser_dir = shard_directory(&shard_root, namespace);
         let read_dir = match fs::read_dir(&parser_dir) {
             Ok(read_dir) => read_dir,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -2909,7 +2909,7 @@ impl SourceMessageCache {
             let Some(identity) = CacheIdentity::current_for_namespace(&shard_key.namespace) else {
                 continue;
             };
-            let parser_dir = shard_root.join(identity.namespace);
+            let parser_dir = shard_directory(&shard_root, identity.namespace);
             if let Err(error) = ensure_cache_dir(&parser_dir) {
                 warn_cache_failure_once(
                     "source message cache parser directory is unavailable",
@@ -3013,8 +3013,19 @@ fn parse_shard_filename(filename: &std::ffi::OsStr) -> Option<usize> {
     (index < CACHE_SHARD_COUNT).then_some(index)
 }
 
+fn shard_directory(root: &Path, namespace: &str) -> PathBuf {
+    // Before parser 24 shipped, the PR wrote Codex states without turn
+    // evidence. Isolate those shards without changing the released format
+    // or any other client's cache.
+    root.join(if namespace == ClientId::Codex.as_str() {
+        "codex-turn-identity"
+    } else {
+        namespace
+    })
+}
+
 fn shard_path(root: &Path, key: &CacheShardKey) -> PathBuf {
-    root.join(&key.namespace).join(shard_filename(key.index))
+    shard_directory(root, &key.namespace).join(shard_filename(key.index))
 }
 
 enum ShardReadStatus {
