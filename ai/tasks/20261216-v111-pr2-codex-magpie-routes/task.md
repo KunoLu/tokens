@@ -7,7 +7,7 @@ mode_note: 用户第 765 / 768 条确认 v1.1.1 全程 strict，经第 880 条�
 status: "checking"
 branch: sync/v1.1.1-strict-pr2-codex-magpie-routes
 created_at: '2026-12-16T21:53:07.643903+08:00'
-updated_at: "2026-12-16T23:22:03.917344+08:00"
+updated_at: "2026-12-16T23:43:53.400879+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 2 项 · Codex Magpie 路由归因
@@ -39,3 +39,5 @@ completed_at: null
 | 2026-12-16T22:22:54.225578+08:00 | in-progress | checking | OMP：完成第 900 条四项修复及回归，进入精确提交验收和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed。真实基线 CLI 与回环 PostgreSQL 同设备重交先红后绿。保留归因、费用与新增，用隔离 CLI 验证轮次、去重、路径。Ponytail 与手写可读性复核完成。证据 review-cycle-1/evidence/，提交后重跑原生验证。 |
 | 2026-12-16T23:16:52.276618+08:00 | checking | in-progress | OMP：开始第 918 条旧端混合重交修复 | 锁定 173fe6222024cfa43099180ec47416269ae30323。复审结论齐备；复过适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
 | 2026-12-16T23:22:03.917344+08:00 | in-progress | checking | OMP：完成第 918 条本机复验，进入精确提交验证和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed。真实新旧 CLI 与隔离数据库的普通模型、多个路由、重试及恢复先红后绿。明细 132 tokens / 0.000360 USD，日汇总依既有四位小数。开发复核已留证，精确 SHA 重跑后交复审。证据 review-cycle-2/evidence/。 |
+| 2026-12-16T23:33:57.975702+08:00 | checking | in-progress | OMP：开始第 938 条旧端混合重交修复 | 锁定 8458501a41720720ff1024f4141d642bab47b3b0。复审结论齐备；登记适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
+| 2026-12-16T23:43:53.400879+08:00 | in-progress | checking | OMP：完成第 938 条本机复验，进入精确提交验证和独立复审 | 第 938 条持久红灯及真实 HTTP/PostgreSQL 红绿已验证；352 / 0.000840、418 / 0.001140、187 / 0.000180，报价更新、再增长、重试、隐私及兼容通过。回 checking，待精确提交验证与独立复审。 |

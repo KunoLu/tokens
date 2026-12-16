@@ -222,6 +222,53 @@ describe("model route metadata", () => {
     expect(merge(grown, refreshed)).toEqual(aggregate(refreshed));
   });
 
+  test("legacy Codex charges only the rows that grew after a persisted replay", () => {
+    const clients = new Set(["codex"]);
+    const row = (id: string, input: number, cost: number, routes?: string[]) =>
+      contrib("codex", id, input, 0, 1, { cost, routes });
+    const submit = (previous: Record<string, ClientBreakdownData>, ...rows: Contribution[]) =>
+      mergeClientBreakdownsWithRegressionGuard(
+        JSON.parse(JSON.stringify(previous)), aggregate(rows), clients,
+      ).merged;
+    const attributed = aggregate([row("gpt-5", 100, 0.00012, ["auto/a"])]);
+    const route = row("auto/a", 100, 0.000225);
+    const a = row("auto/rated-a", 160, 0.00048);
+    const b = row("auto/rated-b", 80, 0.00024);
+    const ordinary = row("gpt-5", 20, 0.00006);
+    const unpriced = row("group/no-rate", 50, 0);
+
+    const withA = submit(attributed, route, a);
+    const priced = submit(withA, route, { ...a, cost: 0 }, b);
+    expect(priced.codex.cost).toBeCloseTo(0.00084, 10);
+    expect(submit(priced, b, { ...a, cost: 0 }, route)).toEqual(priced);
+
+    const withOrdinary = submit(withA, route, a, ordinary);
+    expect(withOrdinary.codex.cost).toBeCloseTo(0.00066, 10);
+    expect(withOrdinary.codex.models.unknown.cost).toBeCloseTo(0.00054, 10);
+
+    const noRate = submit(attributed, route, ordinary);
+    const extra = submit(noRate, route, ordinary, unpriced);
+    expect(extra.codex.cost).toBeCloseTo(0.00018, 10);
+    expect(extra.codex.models.unknown.tokens).toBe(102);
+    expect(extra.codex.models.unknown.cost).toBeCloseTo(0.00006, 10);
+    expect(submit(extra, unpriced, ordinary, route)).toEqual(extra);
+  });
+
+  test("a new legacy quote at unchanged usage anchors only future growth", () => {
+    const first = aggregate([routed(["auto/a"])]);
+    const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };
+    const clients = new Set(["codex"]);
+    const merge = (previous: Record<string, ClientBreakdownData>, model: Contribution) =>
+      mergeClientBreakdownsWithRegressionGuard(previous, aggregate([model]), clients).merged;
+    const baseline = merge(first, route);
+    const requoted = merge(baseline, { ...route, cost: 0.0006 });
+    expect(requoted.codex.cost).toBe(first.codex.cost);
+    const growth = contrib("codex", "auto/a", 200, 40, 2, { cost: 0.0012 });
+    const next = merge(requoted, growth);
+    expect(next.codex.models["auto/a"].cost).toBeCloseTo(0.0006, 10);
+    expect(merge(next, growth)).toEqual(next);
+  });
+
   test("unambiguous single route growth keeps its key alongside ordinary growth", () => {
     const original = aggregate([routed(["group/a"])]);
     const ordinary = contrib("codex", "gpt-5-mini", 10, 2, 1, { cost: 0.00006 });
