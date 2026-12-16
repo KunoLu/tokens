@@ -2870,8 +2870,10 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // Vibe's metadata is stable while journals grow and generations rotate.
-    let vibe_outcomes: Vec<_> = scan_result
-        .get(ClientId::Vibe)
+    let mut vibe_paths: Vec<_> = scan_result.get(ClientId::Vibe).iter().collect();
+    // Break ties between copies with identical timestamp evidence consistently.
+    vibe_paths.sort_unstable();
+    let vibe_outcomes: Vec<_> = vibe_paths
         .par_iter()
         .map(|path| {
             load_or_parse_source_with_fingerprint(
@@ -2884,12 +2886,13 @@ fn parse_all_messages_streaming<S: MessageSink>(
             )
         })
         .collect();
-    for outcome in vibe_outcomes {
-        all_messages.extend(outcome.messages);
+    let vibe_messages = vibe_outcomes.into_iter().flat_map(|outcome| {
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
         }
-    }
+        outcome.messages
+    });
+    all_messages.extend(sessions::vibe::dedup_session_copies(vibe_messages));
 
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
@@ -14309,8 +14312,17 @@ mod tests {
     #[serial_test::serial]
     fn test_parse_all_messages_counts_codex_rollout_imported_into_cindy_once() {
         let cache_home = tempfile::TempDir::new().unwrap();
+        let mut env = crate::paths::test_env::EnvGuard::capture(&[
+            "CODEX_HOME",
+            "TOKENS_EXTRA_DIRS",
+            "TOKENS_HEADLESS_DIR",
+            "XDG_CONFIG_HOME",
+        ]);
+        for key in ["CODEX_HOME", "TOKENS_HEADLESS_DIR", "XDG_CONFIG_HOME"] {
+            env.remove(key);
+        }
         let source_home = tempfile::TempDir::new().unwrap();
-        let _cache_env = redirect_cache_home(cache_home.path());
+        let mut cache_env = redirect_cache_home(cache_home.path());
         let rollout = |provider: &str, id: &str| {
             let meta = format!(
                 r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{id}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
@@ -14375,35 +14387,203 @@ mod tests {
             })
             .collect();
         let pricing = pricing::PricingService::new(rates, HashMap::new());
-        for roots in [vec![cindy.clone(), extra.clone()], vec![extra, cindy]] {
+        let env_only = source_home.path().join("env-only");
+        std::fs::create_dir_all(&env_only).unwrap();
+        let env_id = "01a24335-1f97-7f11-8275-c5504d66ceca";
+        std::fs::write(
+            env_only.join(format!("rollout-2026-12-01T08-00-00-{env_id}.jsonl")),
+            rollout("azure", env_id),
+        )
+        .unwrap();
+
+        let home = source_home.path().to_str().unwrap();
+        let roots = [cindy.clone(), extra.clone(), env_only];
+        let live = source_home
+            .path()
+            .join(".codex/sessions/2026/12/01")
+            .join(name);
+        let archive = source_home.path().join(".codex/archived_sessions");
+        std::fs::create_dir_all(&archive).unwrap();
+        for indexes in [[0, 1, 2], [2, 1, 0]] {
+            let cold_cache = tempfile::TempDir::new().unwrap();
+            point_cache_home(&mut cache_env, cold_cache.path());
+            cache_env.set("HOME", source_home.path());
+            let env_roots = indexes
+                .map(|i| format!("codex:{}", roots[i].display()))
+                .join(",");
+            env.set("TOKENS_EXTRA_DIRS", env_roots);
+            let mut configured = vec![cindy.clone(), extra.clone()];
+            if indexes[0] == 2 {
+                configured.reverse();
+                std::fs::rename(&live, archive.join(name)).unwrap();
+                let duplicate = source_home
+                    .path()
+                    .join(".codex/sessions/duplicate")
+                    .join(name);
+                std::fs::rename(duplicate, extra.join(name)).unwrap();
+            }
             let settings = scanner::ScannerSettings {
-                extra_scan_paths: [("codex".into(), roots)].into(),
+                extra_scan_paths: [("codex".into(), configured)].into(),
                 ..Default::default()
             };
-            for _ in 0..2 {
+            for use_env in [true, true, false] {
                 let messages = parse_all_messages_with_pricing_with_env_strategy(
-                    source_home.path().to_str().unwrap(),
+                    home,
                     &["codex".into()],
                     Some(&pricing),
-                    false,
+                    use_env,
                     &settings,
                 );
-                assert_eq!(messages.len(), 2);
+                assert_eq!(messages.len(), if use_env { 3 } else { 2 });
+                let providers: Vec<_> = messages
+                    .iter()
+                    .map(|row| row.provider_id.as_str())
+                    .collect();
                 let native = messages
                     .iter()
                     .find(|row| row.provider_id == "openai")
-                    .unwrap();
-                assert_eq!(native.provider_id, "openai");
+                    .unwrap_or_else(|| panic!("expected native openai, got {providers:?}"));
                 assert_eq!(native.tokens.total(), 33);
                 assert!((native.cost - 0.030).abs() < 1e-10, "{}", native.cost);
-                let independent = messages
+                let independent: Vec<_> = messages
                     .iter()
-                    .find(|row| row.provider_id == "azure")
-                    .unwrap();
-                assert_ne!(native.session_id, independent.session_id);
-                assert_eq!(independent.tokens.total(), 33);
+                    .filter(|row| row.provider_id == "azure")
+                    .collect();
+                assert_eq!(independent.len(), if use_env { 2 } else { 1 });
+                for row in independent {
+                    assert_ne!(native.session_id, row.session_id);
+                    assert_eq!(row.tokens.total(), 33);
+                }
             }
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn review_vibe_merges_cross_root_copies_by_session_and_record_with_cached_dates() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let mut cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path();
+        let original = home.join("z-source");
+        let archive = home.join("a-archive");
+        let write_session = |root: &std::path::Path,
+                             folder: &str,
+                             id: Option<&str>,
+                             hashes: &[Option<&str>]| {
+            let session = root.join(folder);
+            std::fs::create_dir_all(session.join("journal")).unwrap();
+            std::fs::write(
+                session.join("meta.json"),
+                serde_json::json!({"session_id": id, "start_time": "2026-12-01T10:00:00Z"})
+                    .to_string(),
+            )
+            .unwrap();
+            let rows = hashes.iter().map(|hash| {
+                serde_json::json!({
+                    "type": "action_result", "record_sha256": hash,
+                    "payload": {"result": {"result": {"usage": {"input_tokens": 100, "output_tokens": 10}}}}
+                }).to_string()
+            }).collect::<Vec<_>>();
+            std::fs::write(session.join("journal/1.jsonl"), rows.join("\n")).unwrap();
+            session
+        };
+        let manifest = write_session(&original, "primary", Some("main"), &[Some("shared")])
+            .join("generations/1/manifest.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        write_session(&archive, "copy", Some("main"), &[Some("shared")]);
+
+        let scan = |roots: &[&std::path::PathBuf]| {
+            let settings = scanner::ScannerSettings {
+                extra_scan_paths: [(
+                    "vibe".into(),
+                    roots.iter().map(|root| (*root).clone()).collect(),
+                )]
+                .into(),
+                ..Default::default()
+            };
+            let mut rows = parse_all_messages_with_pricing_with_env_strategy(
+                home.to_str().unwrap(),
+                &["vibe".into()],
+                None,
+                false,
+                &settings,
+            )
+            .into_iter()
+            .map(|row| (row.session_id, row.date, row.tokens.total()))
+            .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let row = |id: &str, day: &str| (id.to_string(), day.to_string(), 110);
+        let write_manifest = || {
+            std::fs::write(
+            &manifest,
+            r#"{"created_at":"2026-12-02T12:00:00Z","recovery_journal_segment":{"path":"journal/1.jsonl"}}"#,
+        ).unwrap()
+        };
+
+        write_manifest();
+        assert_eq!(scan(&[&archive, &original]), [row("main", "2026-12-02")]);
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+        assert_eq!(scan(&[&archive]), [row("main", "2026-12-01")]);
+
+        let cache = message_cache::SourceMessageCache::load();
+        let identity = message_cache::CacheIdentity::for_client(ClientId::Vibe);
+        assert!(cache
+            .get(identity, &original.join("primary/meta.json"))
+            .is_some());
+        assert!(cache
+            .get(identity, &archive.join("copy/meta.json"))
+            .is_some());
+
+        std::fs::remove_file(&manifest).unwrap();
+        assert_eq!(scan(&[&archive, &original]), [row("main", "2026-12-01")]);
+        write_manifest();
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+
+        // Hold time order constant while reversing which candidate has evidence.
+        std::fs::write(
+            original.join("primary/meta.json"),
+            r#"{"session_id":"main","start_time":"2026-12-03T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let archive_manifest = archive.join("copy/generations/1/manifest.json");
+        std::fs::create_dir_all(archive_manifest.parent().unwrap()).unwrap();
+        std::fs::rename(&manifest, &archive_manifest).unwrap();
+        assert_eq!(scan(&[&original, &archive]), [row("main", "2026-12-02")]);
+
+        write_session(
+            &archive,
+            "copy",
+            Some("main"),
+            &[Some("shared"), Some("other"), None],
+        );
+        write_session(&original, "primary", Some("main"), &[Some("shared"), None]);
+        write_session(
+            &archive,
+            "independent",
+            Some("different"),
+            &[Some("shared")],
+        );
+        for root in [&original, &archive] {
+            write_session(root, "anonymous", None, &[Some("shared")]);
+        }
+        let mut expected = [
+            row("main", "2026-12-01"),
+            row("main", "2026-12-02"),
+            row("main", "2026-12-02"),
+            row("main", "2026-12-02"),
+            row("different", "2026-12-01"),
+            row("anonymous", "2026-12-01"),
+            row("anonymous", "2026-12-01"),
+        ];
+        expected.sort();
+        assert_eq!(scan(&[&archive, &original]), expected);
+
+        let fresh_cache = tempfile::TempDir::new().unwrap();
+        point_cache_home(&mut cache_env, fresh_cache.path());
+        assert_eq!(scan(&[&original, &archive]), expected);
     }
 
     #[test]

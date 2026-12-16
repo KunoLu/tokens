@@ -6,7 +6,7 @@ use super::utils::{
 };
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -58,8 +58,8 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
     let Some(meta) = read_json(path) else {
         return Vec::new();
     };
-    let Some(session) = text(&meta["session_id"]).or_else(|| path.parent()?.file_name()?.to_str())
-    else {
+    let session_id = text(&meta["session_id"]);
+    let Some(session) = session_id.or_else(|| path.parent()?.file_name()?.to_str()) else {
         return Vec::new();
     };
     let config = &meta["config"];
@@ -104,7 +104,8 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
         None => (true, 0),
     });
     for (key, journal) in journals {
-        let Some(timestamp) = timestamps.get(&key).copied().or(fallback) else {
+        let manifest_time = timestamps.get(&key).copied();
+        let Some(timestamp) = manifest_time.or(fallback) else {
             continue;
         };
         for_each_json_line(&journal, &mut |_, line| {
@@ -127,14 +128,20 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
             if tokens.total() == 0 {
                 return;
             }
-            let dedup_key =
-                text(&record["record_sha256"]).map(|hash| format!("vibe:{session}:{hash}"));
-            if dedup_key
-                .as_ref()
-                .is_some_and(|id| !seen.insert(id.clone()))
-            {
+            let record_hash = text(&record["record_sha256"]);
+            if record_hash.is_some_and(|hash| !seen.insert(hash.to_owned())) {
                 return;
             }
+            // Folder names are useful labels, but only an explicit ID proves
+            // that records from separate scan roots belong to the same session.
+            let dedup_key = session_id.zip(record_hash).map(|(_, hash)| {
+                let evidence = if manifest_time.is_some() {
+                    "manifest"
+                } else {
+                    "fallback"
+                };
+                format!("vibe:{evidence}:{hash}")
+            });
             let mut message = UnifiedMessage::new_with_dedup(
                 "vibe", model, provider, session, timestamp, tokens, 0.0, dedup_key,
             );
@@ -146,4 +153,40 @@ pub fn parse_vibe_session(path: &Path) -> Vec<UnifiedMessage> {
         });
     }
     messages
+}
+
+/// Pick a copy after reading the per-file caches. Keep the fallback copy
+/// available in its own cache when a manifest-backed copy disappears.
+pub(crate) fn dedup_session_copies(
+    messages: impl IntoIterator<Item = UnifiedMessage>,
+) -> Vec<UnifiedMessage> {
+    let mut unique = Vec::new();
+    let mut copies = HashMap::new();
+    for message in messages {
+        let Some((evidence, hash)) = message
+            .dedup_key
+            .as_deref()
+            .and_then(|key| key.strip_prefix("vibe:"))
+            .and_then(|key| key.split_once(':'))
+        else {
+            unique.push(message);
+            continue;
+        };
+        // A manifest outranks fallback metadata regardless of their dates.
+        let rank = (evidence != "manifest", message.timestamp);
+        match copies.entry((message.session_id.clone(), hash.to_owned())) {
+            Entry::Vacant(slot) => {
+                slot.insert((rank, unique.len()));
+                unique.push(message);
+            }
+            Entry::Occupied(mut slot) => {
+                let (previous_rank, index) = slot.get_mut();
+                if rank < *previous_rank {
+                    *previous_rank = rank;
+                    unique[*index] = message;
+                }
+            }
+        }
+    }
+    unique
 }

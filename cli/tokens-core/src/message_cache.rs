@@ -1630,7 +1630,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mizar => 2,
         // v2 treats the creation or removal of an empty trace as a parse change.
         ClientId::Freehand => 2,
-        ClientId::Vibe => 2,
+        ClientId::Vibe => 3,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.

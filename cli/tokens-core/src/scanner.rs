@@ -2721,18 +2721,17 @@ fn scan_all_clients_with_env_strategy_inner(
     if use_env_roots {
         let extra_dirs_val = std::env::var("TOKENS_EXTRA_DIRS").unwrap_or_default();
         for (client_id, path) in parse_extra_dirs(&extra_dirs_val, &enabled_with_lookups) {
-            warn_if_escapes_home(Path::new(home_dir), client_id, &PathBuf::from(&path));
-            if client_id == ClientId::DevinCli {
-                devin_cli_roots.push(PathBuf::from(path));
+            let path = PathBuf::from(path);
+            warn_if_escapes_home(Path::new(home_dir), client_id, &path);
+            if client_id == ClientId::Codex {
+                extra_codex_roots.push(path);
+            } else if client_id == ClientId::DevinCli {
+                devin_cli_roots.push(path);
             } else if client_id == ClientId::Grok {
-                push_grok_dual_source_scan_tasks(
-                    &mut tasks,
-                    &mut seen_scan_roots,
-                    &PathBuf::from(path),
-                );
+                push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &path);
             } else {
                 if client_id == ClientId::OpenClaw {
-                    openclaw_agent_roots.push(PathBuf::from(&path));
+                    openclaw_agent_roots.push(path.clone());
                 }
                 push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
             }
