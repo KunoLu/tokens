@@ -108,6 +108,7 @@ export function registerArchiveCoverageCases({
     const payload = {
       origin: "window-coverage",
       scannedFrom: "2025-01-03",
+      windowStart: "2025-01-01",
       days: preview.days,
       windowTotals: {claude: {[client]: {cacheRead:100,cacheWrite:0}}},
     };

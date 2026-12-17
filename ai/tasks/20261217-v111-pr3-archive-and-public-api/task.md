@@ -7,7 +7,7 @@ mode_note: 用户第 768 条确认全程 strict，第 1009 条继续，第 1126 
 status: "checking"
 branch: sync/v1.1.1-strict-pr3-archive-and-public-api
 created_at: '2026-12-17T09:57:35.754247+08:00'
-updated_at: "2026-12-17T11:07:17.843982+08:00"
+updated_at: "2026-12-17T11:26:36.071786+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 3 项 · 历史归档与公开用量 API
@@ -36,6 +36,8 @@ completed_at: null
 | 2026-12-17T10:31:30.196255+08:00 | in-progress | checking | OMP：完成三项修复，进入精确提交验收 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项回环红灯；修后定向 77 通过，预验 Chromium 11 通过。混合日保留 43、旧别名 409、定序只见 17/100 或 42/200。等待精确 SHA 原生项目验证和 PR 独立复审。 |
 | 2026-12-17T11:03:25.013624+08:00 | checking | in-progress | OMP：开始第 1158 条退审复现及两项修复 | 本地、远端与 PR #44 绑定 744f5a7cfd987d65c707b4d4b4135098c99afe55，基线 23bae743e6ca7b54bc51d65c767916fc2569cd67。工作树干净，未发现同工作树并发写者。 |
 | 2026-12-17T11:07:17.843982+08:00 | in-progress | checking | OMP：完成第 1158 条两项修复及定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项正确预期红灯，修复预验 14 通过。提交后重跑精确 SHA 全套并等独立复审。 |
+| 2026-12-17T11:20:57.147632+08:00 | checking | in-progress | OMP：开始第 1179 条退审复现及两项修复 | 本地、远端与 PR #44 为 64c72d133829bae35c0f8e0588643011fa6efd53，基线 23bae743e6ca7b54bc51d65c767916fc2569cd67。工作树干净，未发现并发写入。 |
+| 2026-12-17T11:26:36.071786+08:00 | in-progress | checking | OMP：修复第 1179 条两项重叠并通过定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版两项回环红灯，修后定向两项通过，正反序、并发、重交、旧 CLI、旧数据和范围对照通过。进入精确提交验证，等待独立复审。 |
 
 ## 首轮退审 Book Gate Plan
 
@@ -56,3 +58,13 @@ completed_at: null
 | Refactoring | before-dev | 共享覆盖谓词，保留锁、替换与写后缓存失效，零迁移 | planned |
 | DDD | before-dev | 复现和预期已明确，无需完整 grill | not-required |
 | Release Readiness | check | 精确提交全套、回环 PostgreSQL、真实 CLI、原生报告和 PNG 目检 | planned |
+
+## 第三轮退审 Book Gate Plan
+
+| 门禁 | 阶段 | 验收 | 初始状态 |
+|---|---|---|---|
+| DDIA | before-dev | 有证据的窗口下界、旧数据保守处理、现有锁内双向冲突、同快照读取 | planned |
+| Legacy | before-dev | 真实 CLI 两项正确预期的红灯，覆盖正反序与重交 | planned |
+| Refactoring | before-dev | 共享客户端及窗口覆盖规则，保留原事务和缓存入口，无迁移 | planned |
+| DDD | before-dev | 第 1179 条已明确契约与可重放案例，无需完整 grill | not-required |
+| Release Readiness | check | 精确提交全套、回环 PostgreSQL、原生报告与 PNG 目检 | planned |

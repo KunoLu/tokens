@@ -1,8 +1,9 @@
 use super::{cutoff, parse_calendar_date, Archive, Cache, Day, Usage, MAX_SAFE_INTEGER};
 use anyhow::{ensure, Context, Result};
+use chrono::DateTime;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use tokens_core::{TokenBreakdown, UnifiedMessage};
+use tokens_core::{BucketTimezone, TokenBreakdown, UnifiedMessage};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +11,7 @@ struct Stats {
     daily_model_tokens: Vec<Daily>,
     model_usage: BTreeMap<String, Lifetime>,
     last_computed_date: Option<String>,
+    first_session_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -28,7 +30,11 @@ struct Lifetime {
     cache_creation_input_tokens: Option<i64>,
 }
 
-pub(super) fn reconstruct(json: &str, messages: &[UnifiedMessage]) -> Result<Archive<'static>> {
+pub(super) fn reconstruct(
+    json: &str,
+    messages: &[UnifiedMessage],
+    timezone: BucketTimezone,
+) -> Result<Archive<'static>> {
     let stats: Stats = serde_json::from_str(json).context("Invalid Claude stats-cache")?;
     ensure!(
         !messages.is_empty(),
@@ -81,6 +87,19 @@ pub(super) fn reconstruct(json: &str, messages: &[UnifiedMessage]) -> Result<Arc
         "No transcript usage to verify against stats-cache"
     );
 
+    // Daily token rows can omit cache-only sessions. A first-session date
+    // bounds the lifetime totals; a first non-zero day alone does not.
+    let first_session = stats.first_session_date.as_deref().and_then(|value| {
+        parse_calendar_date(value).ok().or_else(|| {
+            let timestamp = DateTime::parse_from_rfc3339(value).ok()?;
+            let local_day = timezone.day_key(timestamp.timestamp_millis());
+            Some(
+                parse_calendar_date(&local_day)
+                    .ok()?
+                    .min(timestamp.date_naive()),
+            )
+        })
+    });
     let mut days = Vec::new();
     let mut seen = BTreeSet::new();
     let mut historical = BTreeMap::new();
@@ -188,10 +207,14 @@ pub(super) fn reconstruct(json: &str, messages: &[UnifiedMessage]) -> Result<Arc
     if !cache.is_empty() {
         window_totals.insert("claude".into(), cache);
     }
+    let window_start = first_session.filter(|start| {
+        !window_totals.is_empty() && seen.first().is_some_and(|date| start <= date)
+    });
     Ok(Archive {
         origin: "claude-stats-cache",
         scanned_from,
         days,
         window_totals,
+        window_start,
     })
 }

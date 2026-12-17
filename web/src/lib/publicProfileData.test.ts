@@ -169,7 +169,7 @@ test("scans supersede archive days and invalidate indivisible cache totals witho
         { origin, date: "2020-01-02", tokens: 20, sources: { claude: model(20) }, archiveClients: ["claude"], scanClients: covered ? ["claude"] : [] },
         { origin, date: "2020-01-01", tokens: 13, sources: { claude: model(13) }, archiveClients: ["claude"], scanClients: [] },
       ],
-      [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } }, scanClients: [] }],
+      [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } }, coveredClients: [] }],
     );
     const response = await getPublicProfileResponse(
       new Request("http://tokens.internal/api/users/alice"),
@@ -203,8 +203,8 @@ test("archive coverage removes only verifiable client amounts and folds both Kil
       { origin: "uncovered", date, tokens: 60, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["claude"] },
     ],
     [
-      { origin: "partial", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, scanClients: ["claude"] },
-      { origin: "uncovered", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, scanClients: ["claude"] },
+      { origin: "partial", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, coveredClients: ["claude"] },
+      { origin: "uncovered", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, coveredClients: ["claude"] },
     ],
   );
   const response = await getPublicProfileResponse(

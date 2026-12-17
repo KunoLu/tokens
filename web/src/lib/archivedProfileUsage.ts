@@ -1,5 +1,7 @@
 import { eq, sql, type SQLWrapper } from "drizzle-orm";
-import { archiveCoverageClients } from "@/lib/archiveCoverage";
+import {
+  archiveCacheDayClients, archiveCoverageClients, archiveWindowCoversDate,
+} from "@/lib/archiveCoverage";
 import { normalizeClientId } from "@/lib/clientAliases";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
 
@@ -50,6 +52,26 @@ function scanClientsInRange(userId: string, dates: SQLWrapper) {
   )`;
 }
 
+function windowCacheCoverage(userId: string) {
+  const inWindow = archiveWindowCoversDate(
+    sql`d.date`, sql`archived_window_totals.window_start`,
+    sql`archived_window_totals.window_end`, sql`archived_window_totals.totals`,
+  );
+  return sql<string[]>`ARRAY(
+    SELECT client FROM daily_breakdown d JOIN submissions s ON s.id = d.submission_id
+    CROSS JOIN LATERAL unnest(${archiveCacheDayClients(
+      sql`d.source_breakdown`, sql`d.tokens > 0 OR d.cost > 0`,
+    )}) AS scan(client)
+    WHERE s.user_id = ${userId} AND ${inWindow}
+    UNION
+    SELECT client FROM archived_breakdown d
+    CROSS JOIN LATERAL unnest(${archiveCacheDayClients(
+      sql`d.source_breakdown`, sql`d.tokens > 0 OR d.cost > 0`,
+    )}) AS archive(client)
+    WHERE d.user_id = ${userId} AND d.origin <> archived_window_totals.origin AND ${inWindow}
+  )`;
+}
+
 export async function loadArchivedProfileUsage(userId: string): Promise<ArchiveSummary[]> {
   // An import replaces days and window totals atomically. Reading both under
   // one snapshot prevents pairing a previous import's days with its replacement.
@@ -85,19 +107,17 @@ export async function loadArchivedProfileUsage(userId: string): Promise<ArchiveS
       const windows = await tx.select({
         origin: archivedWindowTotals.origin,
         totals: archivedWindowTotals.totals,
-        scanClients: scanClientsInRange(userId, sql`d.date >= archived_window_totals.window_start
-          AND d.date < archived_window_totals.window_end`).as("scan_clients"),
+        coveredClients: windowCacheCoverage(userId).as("covered_clients"),
       }).from(archivedWindowTotals).where(eq(archivedWindowTotals.userId, userId));
-      for (const { origin, totals, scanClients } of windows) {
+      for (const { origin, totals, coveredClients } of windows) {
         const summary = archives.get(origin);
         if (!summary || incomplete.has(origin)) continue;
         // Cache-only days may have no archived day row. The window total does
         // not reveal which day supplied its cache, so hide it on overlap.
-        const clients = Object.entries(totals)
-          .filter(([, models]) => Object.values(models).some(model => model.cacheRead !== 0 || model.cacheWrite !== 0))
-          .map(([id]) => normalizeClientId(id));
-        if (scanClients.some(id => id === "unknown" || clients.includes("unknown") || clients.includes(id))) continue;
-        for (const models of Object.values(totals)) {
+        const covered = new Set(coveredClients);
+        if (covered.has("unknown")) continue;
+        for (const [id, models] of Object.entries(totals)) {
+          if (covered.has(normalizeClientId(id)) || (id === "unknown" && covered.size > 0)) continue;
           for (const model of Object.values(models)) summary.cache += model.cacheRead + model.cacheWrite;
         }
       }

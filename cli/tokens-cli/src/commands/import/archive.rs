@@ -21,6 +21,8 @@ struct Archive<'a> {
     days: Vec<Day>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     window_totals: BTreeMap<String, BTreeMap<String, Cache>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_start: Option<NaiveDate>,
 }
 
 #[derive(Serialize)]
@@ -186,6 +188,7 @@ fn aggregate<'a>(
         scanned_from: cutoff,
         days,
         window_totals: BTreeMap::new(),
+        window_start: None,
     })
 }
 
@@ -227,7 +230,7 @@ pub fn run(
             "Claude stats-cache requires an automatic cutoff"
         );
         let messages = scan(Some(vec!["claude".into()]))?;
-        claude::reconstruct(contents, &messages)?
+        claude::reconstruct(contents, &messages, timezone::current())?
     } else {
         let outcome = if origin == "ccusage" {
             parse_ccusage(contents, false)?
@@ -337,6 +340,7 @@ async fn send(archive: &Archive<'_>) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::{json, to_value};
+    use tokens_core::BucketTimezone;
 
     const STATS: &str = r#"{
         "dailyModelTokens": [
@@ -347,6 +351,10 @@ mod tests {
         "modelUsage":{"sonnet":{"inputTokens":10,"outputTokens":12,
             "cacheReadInputTokens":150,"cacheCreationInputTokens":25}}
     }"#;
+
+    fn utc() -> BucketTimezone {
+        BucketTimezone::from_pinned_name(Some("UTC"))
+    }
 
     fn transcript(date: &str) -> UnifiedMessage {
         let mut msg = UnifiedMessage::new(
@@ -371,7 +379,7 @@ mod tests {
     #[test]
     fn stats_cache_reconciles_through_snapshot_without_inventing_a_split() {
         let messages = [transcript("2025-01-03"), transcript("2025-01-02")];
-        let payload = to_value(claude::reconstruct(STATS, &messages).unwrap()).unwrap();
+        let payload = to_value(claude::reconstruct(STATS, &messages, utc()).unwrap()).unwrap();
         assert_eq!(payload["scannedFrom"], "2025-01-02");
         assert_eq!(payload["origin"], "claude-stats-cache");
         assert_eq!(payload["days"].as_array().unwrap().len(), 1);
@@ -393,22 +401,48 @@ mod tests {
     }
 
     #[test]
+    fn only_verified_first_session_dates_bound_the_cache_window() {
+        let messages = [transcript("2025-01-02")];
+        let before = serde_json::from_str::<serde_json::Value>(STATS).unwrap();
+        for (first, expected) in [
+            ("2024-12-31T01:00:00Z", Some("2024-12-30")),
+            ("2025-01-01", Some("2025-01-01")),
+            ("2025-01-02", None),
+            ("invalid", None),
+        ] {
+            let mut stats = before.clone();
+            stats["firstSessionDate"] = json!(first);
+            let timezone = BucketTimezone::from_pinned_name(Some("America/Los_Angeles"));
+            let value =
+                to_value(claude::reconstruct(&stats.to_string(), &messages, timezone).unwrap())
+                    .unwrap();
+            assert_eq!(
+                value.get("windowStart").and_then(|value| value.as_str()),
+                expected
+            );
+            assert_eq!(value["days"].as_array().unwrap().len(), 1);
+        }
+        let legacy = to_value(claude::reconstruct(STATS, &messages, utc()).unwrap()).unwrap();
+        assert!(legacy.get("windowStart").is_none());
+    }
+
+    #[test]
     fn missing_cache_is_not_a_zero_lifetime_claim() {
         let stats = STATS.replace("\"cacheReadInputTokens\":150,", "");
-        let payload = claude::reconstruct(&stats, &[transcript("2025-01-02")]).unwrap();
+        let payload = claude::reconstruct(&stats, &[transcript("2025-01-02")], utc()).unwrap();
         assert!(to_value(payload).unwrap().get("windowTotals").is_none());
     }
 
     #[test]
     fn refuses_unverified_history_even_when_lifetime_totals_match() {
-        assert!(claude::reconstruct(STATS, &[]).is_err());
+        assert!(claude::reconstruct(STATS, &[], utc()).is_err());
         for bad in [
             STATS.replace(":5}", ":4}").replace(":17}", ":18}"),
             STATS.replace(":10,", ":11,"),
             STATS.replace(":150,", ":49,"),
             STATS.replace("2025-01-01", "2025-01-02"),
         ] {
-            assert!(claude::reconstruct(&bad, &[transcript("2025-01-02")]).is_err());
+            assert!(claude::reconstruct(&bad, &[transcript("2025-01-02")], utc()).is_err());
         }
     }
 

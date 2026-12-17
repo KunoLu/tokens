@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
-import { archiveCoverageClients } from "@/lib/archiveCoverage";
+import {
+  archiveCacheDayClients, archiveClientsOverlap, archiveCoverageClients,
+  archiveWindowClients, archiveWindowCoversDate,
+} from "@/lib/archiveCoverage";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
 import { revalidateTag } from "next/cache";
@@ -108,6 +111,7 @@ const BodySchema = z.object({
    * arrive per day, and accepting them again here would make double counting
    * expressible.
    */
+  windowStart: DateSchema.optional(),
   windowTotals: z
     .record(
       z.string().min(1).max(64),
@@ -145,7 +149,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { origin, scannedFrom, days, windowTotals } = parsed.data;
+  const { origin, scannedFrom, days, windowStart, windowTotals } = parsed.data;
 
   const overlapping = days.filter((day) => day.date >= scannedFrom);
   if (overlapping.length > 0) {
@@ -185,6 +189,23 @@ export async function POST(request: Request) {
 
   const earliest = days.reduce((a, b) => (a.date < b.date ? a : b)).date;
   const latest = days.reduce((a, b) => (a.date > b.date ? a : b)).date;
+  if (windowStart !== undefined && (!windowTotals || windowStart > earliest)) {
+    return NextResponse.json(
+      { error: "windowStart requires windowTotals and must be on or before the first archived day" },
+      { status: 400 },
+    );
+  }
+  const storedStart = windowStart ?? earliest;
+  // Keep provenance in the existing JSON. Older readers can still read
+  // cacheRead and cacheWrite, and older payloads cannot set this marker.
+  const totals = windowStart && windowTotals
+    ? Object.fromEntries(Object.entries(windowTotals).map(([client, models]) => [
+        client, Object.fromEntries(Object.entries(models).map(([model, cache]) => [
+          model, { ...cache, windowStartVerified: true as const },
+        ])),
+      ]))
+    : windowTotals;
+
 
   // Replace rather than accumulate. An import describes a fixed historical
   // window, so running it twice must leave the same rows behind — adding to
@@ -197,7 +218,8 @@ export async function POST(request: Request) {
     const coverage = days.map(({ date, clients, tokens, cost }) => ({ date, clients, tokens, cost }));
     const [overlap] = await tx.execute<{ date: string }>(sql`
       WITH incoming AS (
-        SELECT i.date, ${archiveCoverageClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS clients
+        SELECT i.date, ${archiveCoverageClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS clients,
+          ${archiveCacheDayClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS cache_clients
         FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb)
           AS i(date date, clients jsonb, tokens bigint, cost numeric)
       ), existing AS (
@@ -210,11 +232,25 @@ export async function POST(request: Request) {
         FROM archived_breakdown a JOIN incoming i ON i.date = a.date
         WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
       )
-      SELECT i.date::text AS date FROM incoming i JOIN existing e USING (date)
-      WHERE i.clients && e.clients
-        OR ('unknown' = ANY(i.clients) AND cardinality(e.clients) > 0)
-        OR ('unknown' = ANY(e.clients) AND cardinality(i.clients) > 0)
-      ORDER BY i.date
+      SELECT conflicting.date::text AS date FROM (
+        SELECT i.date FROM incoming i JOIN existing e USING (date)
+        WHERE ${archiveClientsOverlap(sql`i.clients`, sql`e.clients`)}
+        UNION ALL
+        SELECT i.date FROM incoming i JOIN archived_window_totals w
+          ON w.user_id = ${session.id} AND w.origin <> ${origin}
+        WHERE ${archiveWindowCoversDate(sql`i.date`, sql`w.window_start`, sql`w.window_end`, sql`w.totals`)}
+          AND ${archiveClientsOverlap(sql`i.cache_clients`, archiveWindowClients(sql`w.totals`))}
+        UNION ALL
+        SELECT a.date FROM archived_breakdown a
+        CROSS JOIN (SELECT ${JSON.stringify(totals ?? {})}::jsonb AS totals) w
+        WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
+          AND ${archiveWindowCoversDate(sql`a.date`, sql`${storedStart}::date`, sql`${scannedFrom}::date`, sql`w.totals`)}
+          AND ${archiveClientsOverlap(
+            archiveCacheDayClients(sql`a.source_breakdown`, sql`a.tokens > 0 OR a.cost > 0`),
+            archiveWindowClients(sql`w.totals`),
+          )}
+      ) conflicting
+      ORDER BY conflicting.date
       LIMIT 1`);
     if (overlap) return overlap.date;
 
@@ -243,15 +279,15 @@ export async function POST(request: Request) {
     // resolution — a table with no date column cannot be made to claim one.
     // Replaced wholesale for the same reason the days are: an import describes
     // a fixed window, so running it twice must not accumulate.
-    if (windowTotals) {
+    if (totals) {
       await tx
         .insert(archivedWindowTotals)
         .values({
           userId: session.id,
           origin,
-          windowStart: earliest,
+          windowStart: storedStart,
           windowEnd: scannedFrom,
-          totals: windowTotals,
+          totals,
         })
         .onConflictDoUpdate({
           target: [archivedWindowTotals.userId, archivedWindowTotals.origin],
