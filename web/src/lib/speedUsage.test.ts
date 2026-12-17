@@ -497,6 +497,96 @@ describe("model route metadata", () => {
     });
   }
 
+  // Each synthetic route has one historical message per owner. Enumerate only
+  // these tiny fixtures, including every split of the incoming route totals.
+  for (const { name, models, routes } of [
+    {
+      name: "two shared routes plus a flexible route",
+      models: [[6, 0], [4, 0]],
+      routes: [[4, 0, [0, 1]], [4, 0, [0, 1]], [2, 0, [0], 1]],
+    },
+    {
+      name: "shared route after a peer's private route",
+      models: [[6, 0], [4, 0]],
+      routes: [[5, 0, [0, 1]], [3, 0, [1]], [2, 0, [0], 1]],
+    },
+    {
+      name: "route chain with mixed parts and a private route",
+      models: [[5, 1], [2, 2], [2, 1]],
+      routes: [[3, 2, [0, 1]], [3, 1, [1, 2]], [1, 1, [2]], [2, 0, [0], 1]],
+    },
+    {
+      name: "cycle with a bottleneck in a subset of models",
+      models: [[6, 1], [3, 1], [3, 1], [2, 2]],
+      routes: [[5, 1, [0, 1]], [4, 1, [1, 2]], [2, 1, [2, 3]], [1, 2, [0, 3]], [2, 0, [0], 1]],
+    },
+  ] as { name: string; models: [number, number][]; routes: [number, number, number[], 1?][] }[]) {
+    test(`first legacy growth shares each model's capacity across ${name}`, () => {
+      const routeKey = (index: number) => `group/route-${index}`;
+      const routeRows = routes.map(([input, output, owners, extra], index) =>
+        contrib("codex", routeKey(index), 0, 0, owners.length + (extra ?? 0), {
+          tokens: splitUsage({ input, output }), cost: 0,
+        }));
+      const stored = models.map(([input, output], owner) => {
+        const keys = routes.flatMap((route, index) => route[2].includes(owner) ? [routeKey(index)] : []);
+        return contrib("codex", `gpt-${owner}`, 0, 0, keys.length + Number(owner === 0), {
+          tokens: splitUsage({ input, output }), cost: 0.0002, routes: keys,
+        });
+      });
+      const initial = aggregate(stored);
+      const merge = (previous: Record<string, ClientBreakdownData>, rows: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          JSON.parse(JSON.stringify(previous)), aggregate(rows), new Set(["codex"]),
+        ).merged;
+
+      function canAssign(
+        available: [number, number][],
+        index = 0,
+        ownerIndex = 0,
+        [input, output]: [number, number] = [routes[index]?.[0] ?? 0, routes[index]?.[1] ?? 0],
+      ): boolean {
+        if (index === routes.length) return available.every(([input, output]) => !input && !output);
+        const [, , owners, extra] = routes[index];
+        if (ownerIndex === owners.length) {
+          return (extra ? input + output >= 1 : input + output === 0) && canAssign(available, index + 1);
+        }
+        const owner = owners[ownerIndex];
+        for (let i = 0; i <= Math.min(input, available[owner][0]); i++) {
+          for (let o = 0; o <= Math.min(output, available[owner][1]); o++) {
+            if (!i && !o) continue;
+            const remaining = [...available];
+            remaining[owner] = [available[owner][0] - i, available[owner][1] - o];
+            if (canAssign(remaining, index, ownerIndex + 1, [input - i, output - o])) return true;
+          }
+        }
+        return false;
+      }
+
+      const [maxInput, maxOutput] = models[0];
+      let possible = 0;
+      let impossible = 0;
+      for (let input = 0; input <= maxInput; input++) {
+        for (let output = 0; output <= maxOutput; output++) {
+          if (!input && !output) continue;
+          const direct = contrib("codex", "gpt-0", 0, 0, 1, {
+            tokens: splitUsage({ input, output }), cost: 0.0003,
+          });
+          const rows = [...routeRows, direct];
+          const historical = canAssign([[maxInput - input, maxOutput - output], ...models.slice(1)]);
+          const result = merge(initial, rows);
+          const expected = initial.codex.cost + (historical ? 0 : direct.cost);
+          expect(result.codex.cost, JSON.stringify(direct.tokens)).toBeCloseTo(expected, 10);
+          expect(merge(initial, [...rows].reverse())).toEqual(result);
+          expect(merge(result, rows)).toEqual(result);
+          if (historical) possible++;
+          else impossible++;
+        }
+      }
+      expect(possible).toBeGreaterThan(0);
+      expect(impossible).toBeGreaterThan(0);
+    });
+  }
+
   test("a new legacy quote at unchanged usage anchors only future growth", () => {
     const first = aggregate([routed(["auto/a"])]);
     const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };

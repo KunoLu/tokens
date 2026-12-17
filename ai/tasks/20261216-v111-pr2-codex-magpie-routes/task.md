@@ -7,7 +7,7 @@ mode_note: 用户第 765 / 768 条确认 v1.1.1 全程 strict，经第 880 条�
 status: "checking"
 branch: sync/v1.1.1-strict-pr2-codex-magpie-routes
 created_at: '2026-12-16T21:53:07.643903+08:00'
-updated_at: "2026-12-17T07:56:38.632932+08:00"
+updated_at: "2026-12-17T08:13:14.549285+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 2 项 · Codex Magpie 路由归因
@@ -49,3 +49,5 @@ completed_at: null
 | 2026-12-17T07:38:29.981212+08:00 | in-progress | checking | OMP：完成第 988 条本机复验，进入精确提交验证和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed。实际新旧 CLI 合成数据回环红灯锁定 140、228、50 tokens 的漏费。修正单消息候选后定向测试 76 通过，已手写和 Ponytail 复核。精确提交验证结果及 Release Readiness 留 review-cycle-6/evidence/head，推送前要求通过；独立复审待协调。 |
 | 2026-12-17T07:51:34.576788+08:00 | checking | in-progress | OMP：开始第 1030 条旧端混合重交修复 | 锁定 c30af3c24631d94e5bb349314c932f2e9b2f70df。复审结论齐备；登记适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
 | 2026-12-17T07:56:38.632932+08:00 | in-progress | checking | OMP：完成第 1030 条本机复验，进入精确提交验证和独立复审 | DDIA confirmed、Legacy characterized、Refactoring proceed；持久红灯 4 项，本地定向 83 项与真实载荷回放通过，复核后进入精确 SHA 全套验证。证据见 review-cycle-7。 |
+| 2026-12-17T08:08:17.604458+08:00 | checking | in-progress | OMP：开始第 1049 条旧端混合重交修复 | 锁定 0561918f9c1ec4e84130464902c8f5f5faf875ed。复审结论齐备；登记适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
+| 2026-12-17T08:13:14.549285+08:00 | in-progress | checking | OMP：完成第 1049 条本机复验，进入精确提交验证和独立复审 | 52 通过、4 产品红灯；修复后 87 定向通过。原生 HTTP 红灯保留，真实两版载荷定向重放匹配，进入精确提交全套验收。 |
