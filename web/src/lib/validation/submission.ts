@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { normalizeClientId } from "../clientAliases";
 import { SUPPORTED_CLIENT_TYPES } from "../types";
 import { isReservedCloudDeviceKey, parseCloudDeviceKey } from "../devices/cloud";
 import {
@@ -273,15 +274,8 @@ const ClientManifestSchema = z.object({
   clients: z.array(ClientManifestEntrySchema).min(1),
 });
 
-const LEGACY_CLIENT_ALIASES: Record<string, string> = {
-  kilocode: "kilo",
-};
-
 function normalizeLegacyClientId(id: unknown): unknown {
-  if (typeof id === "string" && id in LEGACY_CLIENT_ALIASES) {
-    return LEGACY_CLIENT_ALIASES[id];
-  }
-  return id;
+  return typeof id === "string" ? normalizeClientId(id) : id;
 }
 
 /**

@@ -48,3 +48,24 @@ Feature: 公开用量接口与历史归档
     Then 预览不写入服务端
     And 上传只保存早于扫描起点的归档
     And 只保留可验证的窗口缓存总量
+
+  Scenario: 同日仅覆盖部分客户端时保留可拆分归档
+    Given 同一天导入 17 个 Claude token 和 43 个 Codex token
+    When 一台设备扫描到 Claude 用量，另一台设备只扫描不同日期
+    Then 个人主页仍显示该日 43 个 Codex token
+    And 该归档来源的不可拆窗口缓存隐藏
+    When 又一台设备扫描到同日的 Codex 用量
+    Then 个人主页隐藏该日归档
+
+  Scenario: 新旧 Kilo 客户端键共享归档覆盖
+    Given 扫描或另一来源已有同日 Kilo 用量
+    When 用户通过等价的旧或新 Kilo 客户端键导入同日
+    Then 归档接口返回 409
+    And 不同客户端同日仍能归档
+    And 后到扫描覆盖归档中的两个 Kilo 键
+
+  Scenario: 同来源替换时日明细与窗口来自同一版本
+    Given 旧归档在一月一日记录 17 个 token 和窗口 100 个缓存 token
+    When 用户在主页读取期间替换为一月二日的 42 个 token 和窗口 200 个缓存 token
+    Then 页面只看到完整的旧版本或完整的新版本
+    And 替换完成后新请求看到完整的新版本

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
+import { matchingClientIds } from "@/lib/clientAliases";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
 import { revalidateTag } from "next/cache";
@@ -193,7 +194,10 @@ export async function POST(request: Request) {
     // Serialize replacements from different devices. A local cutoff cannot
     // account for other machines or another export of the same client's days.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('archive'), hashtext(${session.id}))`);
-    const coverage = days.map(day => ({ date: day.date, clients: Object.keys(day.clients) }));
+    const coverage = days.map(day => ({
+      date: day.date,
+      clients: [...new Set(Object.keys(day.clients).flatMap(matchingClientIds))],
+    }));
     const [overlap] = await tx.execute<{ date: string }>(sql`
       WITH incoming AS (
         SELECT * FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb) AS i(date date, clients text[])
@@ -207,7 +211,9 @@ export async function POST(request: Request) {
       )
       SELECT i.date::text AS date FROM incoming i JOIN existing e USING (date)
       WHERE 'unknown' = ANY(i.clients) OR e.source_breakdown ? 'unknown'
-        OR e.source_breakdown ?| i.clients OR COALESCE(e.source_breakdown, '{}'::jsonb) = '{}'::jsonb
+        OR e.source_breakdown ?| i.clients
+        OR jsonb_typeof(e.source_breakdown) IS DISTINCT FROM 'object'
+        OR e.source_breakdown = '{}'::jsonb
       ORDER BY i.date
       LIMIT 1`);
     if (overlap) return overlap.date;

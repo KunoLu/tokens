@@ -20,6 +20,10 @@ mock.module("@/lib/db", () => ({
   db: {
     select: () => chain(selectResults.shift() ?? []),
     execute: async () => [{ rank: 1 }],
+    transaction: async (read: (tx: { select: () => ReturnType<typeof chain> }) => Promise<unknown>, config: unknown) => {
+      expect(config).toEqual({ isolationLevel: "repeatable read", accessMode: "read only" });
+      return read({ select: () => chain(selectResults.shift() ?? []) });
+    },
   },
 }));
 
@@ -162,8 +166,8 @@ test("scans supersede archive days and invalidate indivisible cache totals witho
       [],
       [claudeRow({ opus: model(77) })],
       [
-        { origin, date: "2020-01-02", tokens: 20, covered },
-        { origin, date: "2020-01-01", tokens: 13, covered: false },
+        { origin, date: "2020-01-02", tokens: 20, sources: { claude: model(20) }, scanClients: covered ? ["claude"] : [] },
+        { origin, date: "2020-01-01", tokens: 13, sources: { claude: model(13) }, scanClients: [] },
       ],
       [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } } }],
     );
@@ -179,6 +183,39 @@ test("scans supersede archive days and invalidate indivisible cache totals witho
       tokens: covered ? 13 : 33, cache: covered ? 0 : 107,
     }]);
   }
+});
+
+test("archive coverage removes only verifiable client amounts and folds both Kilo spellings", async () => {
+  const date = "2020-01-02";
+  const kiloAndCodex = { kilocode: model(10), kilo: model(7), codex: model(43) };
+  selectResults.push(
+    [{ id: "u1", username: "alice", bannedAt: null }],
+    [],
+    [],
+    [],
+    [
+      { origin: "partial", date, tokens: 60, sources: kiloAndCodex, scanClients: ["kilo", "kilocode"] },
+      { origin: "mismatch", date, tokens: 61, sources: kiloAndCodex, scanClients: ["kilocode"] },
+      { origin: "unknown-import", date, tokens: 60, sources: { unknown: model(60) }, scanClients: ["claude"] },
+      { origin: "unknown-scan", date, tokens: 60, sources: kiloAndCodex, scanClients: ["unknown"] },
+      { origin: "missing-import", date, tokens: 60, sources: null, scanClients: ["claude"] },
+      { origin: "fully-covered", date, tokens: 60, sources: kiloAndCodex, scanClients: ["kilo", "codex"] },
+      { origin: "uncovered", date, tokens: 60, sources: kiloAndCodex, scanClients: ["claude"] },
+    ],
+    [
+      { origin: "partial", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } } },
+      { origin: "uncovered", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } } },
+    ],
+  );
+  const response = await getPublicProfileResponse(
+    new Request("http://tokens.internal/api/users/alice"),
+    { params: Promise.resolve({ username: "alice" }) },
+  );
+  const { archives } = await response.json();
+  expect(archives).toEqual([
+    { origin: "partial", start: date, end: date, tokens: 43, cache: 0 },
+    { origin: "uncovered", start: date, end: date, tokens: 60, cache: 75 },
+  ]);
 });
 
 test("the all-time API includes models older than the profile chart", async () => {
@@ -235,8 +272,8 @@ test("model speed totals merge clients and follow the same period boundaries as 
         row("claude", 29, 250, [{ speed: "fast", source: "reported", tokens: 200, messages: 0 }]),
         row("claude", 30, 50, [{ speed: "fast", source: "reported", tokens: 40, messages: 0 }]),
       ],
-      [],
     );
+    if (period === "all") selectResults.push([]);
     const response = await getPublicProfileResponse(
       new Request(`http://tokens.internal/api/users/alice?period=${period}`),
       { params: Promise.resolve({ username: "alice" }) },
@@ -321,7 +358,7 @@ describe("viewer time zone day assignment (issue #21)", () => {
       [{ totalTokens: 100, totalCost: 1 }],
       [],
       [],
-      [{ days: 0 }],
+      [],
     );
   };
 

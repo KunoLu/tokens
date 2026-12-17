@@ -24,6 +24,7 @@ import {
   type ClientBreakdownData,
 } from "@/lib/db/helpers";
 import { normalizeUsernameCacheKey, revalidateUsernamePaths } from "@/lib/db/usernameLookup";
+import { normalizeClientId } from "@/lib/clientAliases";
 import { LEGACY_DEVICE_KEY } from "@/lib/devices/shared";
 import { parseCloudDeviceKey } from "@/lib/devices/cloud";
 
@@ -485,7 +486,7 @@ export async function POST(request: Request) {
           otherDeviceClientSignatures.set(day.date, dayMap);
         }
         for (const [originalKey, clientData] of Object.entries(rawBreakdown)) {
-          const client = originalKey === "kilocode" ? "kilo" : originalKey;
+          const client = normalizeClientId(originalKey);
           let sigMap = dayMap.get(client);
           if (!sigMap) {
             sigMap = new Map();
@@ -842,7 +843,7 @@ export async function POST(request: Request) {
       for (const day of allDays) {
         if (day.sourceBreakdown) {
           for (const [rawClientName, clientData] of Object.entries(day.sourceBreakdown)) {
-            const clientName = rawClientName === "kilocode" ? "kilo" : rawClientName;
+            const clientName = normalizeClientId(rawClientName);
             allClients.add(clientName);
             const cd = clientData as ClientBreakdownData;
             if (cd.models) {

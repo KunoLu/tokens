@@ -1,0 +1,98 @@
+import { eq, sql } from "drizzle-orm";
+import { normalizeClientId } from "@/lib/clientAliases";
+import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
+
+interface ArchiveSummary {
+  origin: string;
+  start: string;
+  end: string;
+  tokens: number;
+  cache: number;
+}
+
+function remainingDayTokens(
+  tokens: number,
+  sources: typeof archivedBreakdown.$inferSelect.sourceBreakdown,
+  scanClients: string[],
+): { tokens: number; covered: boolean } {
+  if (scanClients.length === 0) return { tokens, covered: false };
+
+  const clients = new Set(scanClients.map(normalizeClientId));
+  const entries = sources && !Array.isArray(sources) ? Object.entries(sources) : [];
+  if (clients.has("unknown") || entries.length === 0 ||
+      entries.some(([id]) => id === "unknown")) {
+    return { tokens: 0, covered: true };
+  }
+  if (!entries.some(([id]) => clients.has(normalizeClientId(id)))) {
+    return { tokens, covered: false };
+  }
+
+  // Only split a recorded total when the client counts account for all of it.
+  let total = 0;
+  let remaining = 0;
+  for (const [id, usage] of entries) {
+    const count = usage?.tokens;
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+      return { tokens: 0, covered: true };
+    }
+    total += count;
+    if (!clients.has(normalizeClientId(id))) remaining += count;
+  }
+  return { tokens: Number.isSafeInteger(total) && total === tokens ? remaining : 0, covered: true };
+}
+
+export async function loadArchivedProfileUsage(userId: string): Promise<ArchiveSummary[]> {
+  // An import replaces days and window totals atomically. Reading both under
+  // one snapshot prevents pairing a previous import's days with its replacement.
+  return db.transaction(async (tx) => {
+    const days = await tx.select({
+      date: archivedBreakdown.date,
+      origin: archivedBreakdown.origin,
+      tokens: archivedBreakdown.tokens,
+      sources: archivedBreakdown.sourceBreakdown,
+      scanClients: sql<string[]>`ARRAY(
+        SELECT DISTINCT client
+        FROM daily_breakdown d JOIN submissions s ON s.id = d.submission_id
+        CROSS JOIN LATERAL jsonb_object_keys(
+          CASE WHEN jsonb_typeof(d.source_breakdown) = 'object'
+            AND d.source_breakdown <> '{}'::jsonb THEN d.source_breakdown
+            ELSE '{"unknown": null}'::jsonb END
+        ) AS scan(client)
+        WHERE s.user_id = ${userId} AND d.date = archived_breakdown.date
+          AND (d.tokens > 0 OR d.cost > 0)
+      )`,
+    }).from(archivedBreakdown).where(eq(archivedBreakdown.userId, userId));
+
+    const archives = new Map<string, ArchiveSummary>();
+    const incomplete = new Set<string>();
+    for (const day of days) {
+      const remaining = remainingDayTokens(day.tokens, day.sources, day.scanClients);
+      if (remaining.covered) {
+        incomplete.add(day.origin);
+        if (remaining.tokens === 0) continue;
+      }
+      const summary = archives.get(day.origin) ??
+        { origin: day.origin, start: day.date, end: day.date, tokens: 0, cache: 0 };
+      if (day.date < summary.start) summary.start = day.date;
+      if (day.date > summary.end) summary.end = day.date;
+      summary.tokens += remaining.tokens;
+      archives.set(day.origin, summary);
+    }
+
+    if ([...archives.keys()].some(origin => !incomplete.has(origin))) {
+      const windows = await tx.select({
+        origin: archivedWindowTotals.origin,
+        totals: archivedWindowTotals.totals,
+      }).from(archivedWindowTotals).where(eq(archivedWindowTotals.userId, userId));
+      for (const { origin, totals } of windows) {
+        const summary = archives.get(origin);
+        if (!summary || incomplete.has(origin)) continue;
+        for (const models of Object.values(totals)) {
+          for (const model of Object.values(models)) summary.cache += model.cacheRead + model.cacheWrite;
+        }
+      }
+    }
+
+    return [...archives.values()].sort((a, b) => a.origin.localeCompare(b.origin));
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
