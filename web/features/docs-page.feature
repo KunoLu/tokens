@@ -45,3 +45,12 @@ Feature: 文档页的安装入口
       And 写明读令牌只能读取不能提交
       And 写明别人看到的设备名是打码的
       And 该页仍不出现 tokens.ci
+
+  Rule: 区分站点目录、CLI 扫描和发现入口
+
+    # 覆盖: tests/e2e/t9-acceptance.spec.ts「Docs 分开说明站点目录、CLI 扫描和发现入口」。
+    Scenario: 文档页在现有语言下准确说明客户端支持
+      When 访客以英文、简体中文或日文打开文档页
+      Then 文档页说明站点目录接受 63 个客户端、本仓 CLI 扫描其中 61 个
+      And Orca、Paseo 和 Cindy 作为发现入口显示，用量计入底层客户端
+      And Mizar、Freehand 和 Mistral Vibe 仍列在支持的客户端中

@@ -42,6 +42,11 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// These two catalog entries accept upstream submissions and have no fork scanner.
+const CLI_CLIENT_COUNT = SUPPORTED_CLIENTS.filter(
+  (client) => client !== "artex" && client !== "factory-cloud",
+).length;
+
 /**
  * What the Supported clients grid renders.
  *
@@ -392,7 +397,10 @@ export default async function DocsPage() {
         >
           <div className="flex flex-col gap-4">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              {t("docs.clientsDetected", { n: CLIENT_GRID.length })}
+              {t("docs.clientsDetected", {
+                web: SUPPORTED_CLIENTS.length,
+                cli: CLI_CLIENT_COUNT,
+              })}
             </p>
 
             <p className="text-sm leading-relaxed text-muted-foreground">

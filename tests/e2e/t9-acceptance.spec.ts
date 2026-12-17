@@ -1,4 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { banFixtureUser, deleteFixtureUsers, fixtureUser, registerUser } from "./users";
 
 test("/shame is 404 and Hall of Shame is gone from the nav", async ({ page }) => {
@@ -15,14 +19,78 @@ test("未登录导航 Sign in 是带回跳的登录链接", async ({ page }) => 
   ).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent("/leaderboard")}`);
 });
 
-
-
-test("Docs 页安装入口指向本站", async ({ page }) => {
+async function openDocsOnConfiguredOrigin(page: Page, baseURL: string | undefined) {
+  if (!baseURL) throw new Error("Configure Playwright use.baseURL to verify the Docs origin");
+  const origin = new URL(baseURL).origin;
   const response = await page.goto("/docs");
+  expect(new URL(page.url()).origin, "Docs must stay on the configured origin").toBe(origin);
   expect(response?.status()).toBe(200);
+  return origin;
+}
+
+test("Docs 拒绝跳转到另一源的安装页面", async ({ page, baseURL }) => {
+  const landing = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html", connection: "close" });
+    response.end("<h1>Docs</h1>");
+  });
+  landing.listen(0, "127.0.0.1");
+  try {
+    await once(landing, "listening");
+    const address = landing.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+    const redirectedURL = "http://127.0.0.1:" + address.port + "/docs";
+    await page.route(new URL("/docs", baseURL).href, (route) =>
+      route.fulfill({ status: 307, headers: { location: redirectedURL } }),
+    );
+
+    await expect(openDocsOnConfiguredOrigin(page, baseURL))
+      .rejects.toThrow("Docs must stay on the configured origin");
+    await expect(page).toHaveURL(redirectedURL);
+    await expect(page.getByRole("heading", { name: "Docs" })).toBeVisible();
+  } finally {
+    landing.close();
+  }
+});
+
+const rawPreinstallURL = String.raw`https://raw\.githubusercontent\.com/KunoLu/tokens/(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})/pre-install-tokens`;
+
+const residentSubmissionScripts = {
+  Linux: "enable-tokens-service.sh",
+  Windows: "register-tokens-submit-task.ps1",
+} as const;
+
+async function readCommand(code: Locator) {
+  // The terminal prompt is a separate span and is excluded when copying.
+  return (await code.innerText()).replace(/^\$ /, "");
+}
+
+async function expectResidentSubmissionCommand(
+  panel: Locator,
+  platform: keyof typeof residentSubmissionScripts,
+  origin: string,
+) {
+  const script = residentSubmissionScripts[platform];
+  const downloadURL = `${origin}/${script}`;
+  const expected = platform === "Linux"
+    ? `curl -fsSL ${downloadURL} | bash -s -- ${origin}`
+    : `iex "& { $(irm ${downloadURL}) } -Site ${origin}"`;
+  const command = panel.getByRole("code").filter({ hasText: script });
+  await expect(command).toBeVisible();
+  expect(await readCommand(command), `${platform} resident submission must download and submit to the configured origin`)
+    .toBe(expected);
+}
+
+test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
+  const origin = await openDocsOnConfiguredOrigin(page, baseURL);
+  const escapedOrigin = origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const html = await page.content();
   expect(html).not.toContain("tokens.ci");
-  await expect(page.getByText(/raw\.githubusercontent\.com\/KunoLu\/tokens\/(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})\/pre-install-tokens\.sh/).first()).toBeVisible();
+  const posixPreinstall = page.getByRole("tabpanel", { name: /macos/i })
+    .getByRole("code").filter({ hasText: "pre-install-tokens.sh" });
+  await expect(posixPreinstall).toBeVisible();
+  expect(await readCommand(posixPreinstall)).toMatch(
+    new RegExp(String.raw`^curl -fsSL ${rawPreinstallURL}\.sh \| bash -s -- ${escapedOrigin}$`),
+  );
   expect(html).toContain("reopen the terminal");
   await expect(page.getByRole("tabpanel", { name: /macos/i }).getByText(/\. \$PROFILE/)).toHaveCount(0);
   const brewPos = html.indexOf("brew install");
@@ -33,19 +101,30 @@ test("Docs 页安装入口指向本站", async ({ page }) => {
   expect(piPos).toBeLessThan(loginPos);
   expect(html).not.toContain("brew services");
   expect(html).toContain("docs/deploy/tokens-cli-usage.md");
-  expect(html).toContain("site's origin (http://localhost:3000)");
+  expect(html).toContain(`site's origin (${origin})`);
   await page.getByRole("tab", { name: /windows/i }).click();
   await expect(page.getByText(/pre-install-tokens\.ps1/).first()).toBeVisible();
   expect(await page.content()).not.toContain("bunx tokens-cli");
   const windowsPanel = page.getByRole("tabpanel");
+  const windowsPreinstall = windowsPanel.getByRole("code").filter({ hasText: "pre-install-tokens.ps1" });
+  expect(await readCommand(windowsPreinstall)).toMatch(
+    new RegExp(String.raw`^iex "& \{ \$\(irm ${rawPreinstallURL}\.ps1\) \} -Site ${escapedOrigin}"$`),
+  );
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens login" })).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens submit" })).toBeVisible();
-  await expect(windowsPanel.getByRole("code").filter({ hasText: "localhost:3000/register-tokens-submit-task.ps1" })).toBeVisible();
+  await expectResidentSubmissionCommand(windowsPanel, "Windows", origin);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await page.getByRole("tab", { name: /linux/i }).click();
-  await expect(page.getByRole("tabpanel").getByRole("code").filter({ hasText: "localhost:3000/enable-tokens-service.sh" })).toBeVisible();
+  const linuxPanel = page.getByRole("tabpanel");
+  await expect(linuxPanel.getByRole("button", {
+    name: `Copy command: curl -fsSL ${origin}/install.sh | sh`,
+    exact: true,
+  })).toBeVisible();
+  const linuxInstall = linuxPanel.getByRole("code").filter({ hasText: `${origin}/install.sh | sh` });
+  expect(await readCommand(linuxInstall)).toBe(`curl -fsSL ${origin}/install.sh | sh`);
+  await expectResidentSubmissionCommand(linuxPanel, "Linux", origin);
   await expect(page.getByText("Register on this site and stay signed in before you run tokens login.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Private mode" })).toBeVisible();
   await expect(page.getByRole("code").filter({ hasText: "tokens login --private" })).toBeVisible();
@@ -53,6 +132,28 @@ test("Docs 页安装入口指向本站", async ({ page }) => {
   expect(html).toContain("These five cover submitting usage.");
   expect(html).not.toContain("Five commands cover the whole workflow.");
 });
+
+for (const platform of ["Linux", "Windows"] as const) {
+  test(`Docs 拒绝 ${platform} 后台命令上报到错误地址`, async ({ page, baseURL }) => {
+    const origin = await openDocsOnConfiguredOrigin(page, baseURL);
+    await page.getByRole("tab", { name: platform, exact: true }).click();
+    const panel = page.getByRole("tabpanel");
+    await expectResidentSubmissionCommand(panel, platform, origin);
+
+    const script = residentSubmissionScripts[platform];
+    const command = panel.getByRole("code").filter({ hasText: script });
+    const wrongTarget = new URL(origin);
+    wrongTarget.port = wrongTarget.port === "19199" ? "19200" : "19199";
+    // Change only the last occurrence (the submission target) in the rendered command.
+    const original = await command.innerText();
+    const targetAt = original.lastIndexOf(origin);
+    const wrongCommand = original.slice(0, targetAt) + wrongTarget.origin + original.slice(targetAt + origin.length);
+    await command.evaluate((element, value) => { element.textContent = value; }, wrongCommand);
+
+    await expect(expectResidentSubmissionCommand(panel, platform, origin))
+      .rejects.toThrow(`${platform} resident submission must download and submit to the configured origin`);
+  });
+}
 
 test("页脚只保留版权与署名行", async ({ page }) => {
   await page.goto("/leaderboard");
@@ -135,5 +236,40 @@ test("banned profile still renders and login is 403", async ({ page }) => {
     await expect(page.getByText("Banned", { exact: true })).toBeVisible();
   } finally {
     await deleteFixtureUsers([user.username]);
+  }
+});
+
+test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page }, testInfo) => {
+  const repository = new URL("../../", import.meta.url);
+  // The v2 validation contract hashes the UTF-8 locator in sorted key order.
+  const locator = JSON.stringify({
+    examplesFingerprint: null,
+    feature: "文档页的安装入口",
+    path: "web/features/docs-page.feature",
+    repositoryKey: "KunoLu/tokens",
+    rule: "区分站点目录、CLI 扫描和发现入口",
+    scenario: "文档页在现有语言下准确说明客户端支持",
+    sourceCommit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim(),
+    sourceRef: execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repository, encoding: "utf8" }).trim(),
+  });
+  testInfo.annotations.push(
+    { type: "sbtd.sourceLocator", description: locator },
+    { type: "sbtd.sourceLocatorDigest", description: createHash("sha256").update(locator).digest("hex") },
+  );
+
+  for (const [path, explanation] of [
+    ["/docs", /accepts 63 client types.*scans 61 of them/i],
+    ["/zh-CN/docs", /接受 63 个客户端.*扫描其中 61 个/],
+    ["/ja/docs", /63 種類のクライアント.*そのうち 61 種類をスキャン/],
+  ] as const) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    const clients = page.locator("#clients");
+    await expect(clients.getByText(explanation)).toBeVisible();
+    await expect(clients.getByText(/Orca.*Paseo.*Cindy/)).toBeVisible();
+    for (const name of ["Orca", "Paseo", "Cindy", "Mizar", "Freehand", "Mistral Vibe"]) {
+      await expect(clients.getByText(name, { exact: true })).toBeVisible();
+    }
+    await expect(clients.getByRole("listitem")).toHaveCount(66);
   }
 });

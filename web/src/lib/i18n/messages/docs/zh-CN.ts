@@ -42,8 +42,8 @@ const messages = {
   timezoneSettingsLink: "设置中的时区",
   timezoneRuleAfter: "里选了具体时区就用它，没选就用浏览器检测到的时区。看你自己的主页和看别人的主页都一样，从不按页面主人的时区。UTC 的看的人不受影响。",
   clientsTitle: "支持的客户端",
-  clientsDesc: "CLI 会扫描机器上已安装的任何客户端——无需逐客户端配置。",
-  clientsDetected: "以下全部 {n} 个客户端都会被自动检测——只要已安装并写入过会话，就会被统计。",
+  clientsDesc: "CLI 扫描本机的会话数据。",
+  clientsDetected: "站点接受 {web} 个客户端，本仓 CLI 扫描其中 {cli} 个。Orca、Paseo 和 Cindy 是发现入口，会话计入底层客户端。",
   paseoUsage: "Paseo 的用量归入实际使用的受支持客户端，例如 Claude Code 或 Codex CLI。Tokens 也会发现 Paseo 提供方配置中以绝对路径覆盖的 Claude 和 Codex 数据目录。请在运行 Paseo 守护进程的主机上运行 Tokens，以提交这些会话。",
   cindyUsage: "Cindy 的用量会归到受支持提供商名下，例如 Claude Code、Codex CLI 或 Pi。Tokens 会自动发现其数据目录（不含远程 SSH 及第三方插件）。请在 Cindy 所在电脑上运行以提交会话。",
   note: {
