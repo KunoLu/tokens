@@ -205,7 +205,7 @@ test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page 
     ["/docs", /accepts 63 client types.*scans 61 of them/i],
     ["/zh-CN/docs", /接受 63 个客户端.*扫描其中 61 个/],
     ["/ja/docs", /63 種類のクライアント.*そのうち 61 種類をスキャン/],
-  ]) {
+  ] as const) {
     const response = await page.goto(path);
     expect(response?.status()).toBe(200);
     const clients = page.locator("#clients");
