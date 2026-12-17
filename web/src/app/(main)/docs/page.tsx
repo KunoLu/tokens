@@ -324,7 +324,7 @@ export default async function DocsPage() {
           title={t("docs.api.title")}
           description={t("docs.api.description")}
         >
-          <CommandBlock commands={[
+          <CommandBlock wrap commands={[
             { command: `curl '${siteUrl}/api/v1/users/<username>'`, noteKey: "docs.api.profile" },
             { command: `curl '${siteUrl}/api/v1/users/<username>/stats?period=week'`, noteKey: "docs.api.stats" },
             { command: `curl '${siteUrl}/api/v1/users/<username>/daily?period=month'`, noteKey: "docs.api.daily" },

@@ -74,7 +74,7 @@ const messages = {
     stats: "Token breakdown and cost",
     daily: "Daily usage",
     models: "Usage by model",
-    limits: "Results are cached for 60 seconds. Private or unavailable profiles return 404. Allow 60 requests per IP per minute per instance. On 429, wait for the number of seconds in Retry-After.",
+    limits: "Scanned totals may be cached for up to 60 seconds. Private or banned accounts return 404. The limit is 60 requests per IP per minute. On 429, wait for the number of seconds in Retry-After.",
   },
 };
 

@@ -27,7 +27,13 @@ export interface DocCommand {
  * row is now a plain container — the scrollable <code> stands on its own, and
  * copying is an ordinary button beside it.
  */
-export function CommandBlock({ commands }: { commands: readonly DocCommand[] }) {
+export function CommandBlock({
+  commands,
+  wrap = false,
+}: {
+  commands: readonly DocCommand[];
+  wrap?: boolean;
+}) {
   const t = useT();
   const [copied, setCopied] = useState<number | null>(null);
 
@@ -56,7 +62,12 @@ export function CommandBlock({ commands }: { commands: readonly DocCommand[] }) 
               a keyboard user arrow-key scrolling over a long command. */}
           <code
             tabIndex={0}
-            className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className={cn(
+              "min-w-0 flex-1 font-mono text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              wrap
+                ? "whitespace-pre-wrap break-all"
+                : "overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+            )}
           >
             <span className="select-none text-muted-foreground">$ </span>
             {entry.command}
