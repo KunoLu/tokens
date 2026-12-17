@@ -166,10 +166,10 @@ test("scans supersede archive days and invalidate indivisible cache totals witho
       [],
       [claudeRow({ opus: model(77) })],
       [
-        { origin, date: "2020-01-02", tokens: 20, sources: { claude: model(20) }, scanClients: covered ? ["claude"] : [] },
-        { origin, date: "2020-01-01", tokens: 13, sources: { claude: model(13) }, scanClients: [] },
+        { origin, date: "2020-01-02", tokens: 20, sources: { claude: model(20) }, archiveClients: ["claude"], scanClients: covered ? ["claude"] : [] },
+        { origin, date: "2020-01-01", tokens: 13, sources: { claude: model(13) }, archiveClients: ["claude"], scanClients: [] },
       ],
-      [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } } }],
+      [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } }, scanClients: [] }],
     );
     const response = await getPublicProfileResponse(
       new Request("http://tokens.internal/api/users/alice"),
@@ -194,17 +194,17 @@ test("archive coverage removes only verifiable client amounts and folds both Kil
     [],
     [],
     [
-      { origin: "partial", date, tokens: 60, sources: kiloAndCodex, scanClients: ["kilo", "kilocode"] },
-      { origin: "mismatch", date, tokens: 61, sources: kiloAndCodex, scanClients: ["kilocode"] },
-      { origin: "unknown-import", date, tokens: 60, sources: { unknown: model(60) }, scanClients: ["claude"] },
-      { origin: "unknown-scan", date, tokens: 60, sources: kiloAndCodex, scanClients: ["unknown"] },
-      { origin: "missing-import", date, tokens: 60, sources: null, scanClients: ["claude"] },
-      { origin: "fully-covered", date, tokens: 60, sources: kiloAndCodex, scanClients: ["kilo", "codex"] },
-      { origin: "uncovered", date, tokens: 60, sources: kiloAndCodex, scanClients: ["claude"] },
+      { origin: "partial", date, tokens: 60, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["kilo"] },
+      { origin: "mismatch", date, tokens: 61, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["kilo"] },
+      { origin: "unknown-import", date, tokens: 60, sources: { unknown: model(60) }, archiveClients: ["unknown"], scanClients: ["claude"] },
+      { origin: "unknown-scan", date, tokens: 60, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["unknown"] },
+      { origin: "missing-import", date, tokens: 60, sources: null, archiveClients: ["unknown"], scanClients: ["claude"] },
+      { origin: "fully-covered", date, tokens: 60, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["kilo", "codex"] },
+      { origin: "uncovered", date, tokens: 60, sources: kiloAndCodex, archiveClients: ["kilo", "codex"], scanClients: ["claude"] },
     ],
     [
-      { origin: "partial", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } } },
-      { origin: "uncovered", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } } },
+      { origin: "partial", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, scanClients: ["claude"] },
+      { origin: "uncovered", totals: { codex: { gpt: { cacheRead: 75, cacheWrite: 0 } } }, scanClients: ["claude"] },
     ],
   );
   const response = await getPublicProfileResponse(

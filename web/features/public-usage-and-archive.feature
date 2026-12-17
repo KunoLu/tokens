@@ -69,3 +69,22 @@ Feature: 公开用量接口与历史归档
     When 用户在主页读取期间替换为一月二日的 42 个 token 和窗口 200 个缓存 token
     Then 页面只看到完整的旧版本或完整的新版本
     And 替换完成后新请求看到完整的新版本
+
+  Scenario: 零用量客户端不应挡住其他客户端的真实历史
+    Given 同日扫描记录只有 Claude 用量
+    When 真实 CLI 导入全零 Claude 和 43 个 Codex token
+    Then 归档成功且用量与只导入 Codex 一致
+    And 其他来源同日的真实 Codex 归档返回 409
+
+  Scenario: 混合扫描中的零用量客户端不覆盖历史
+    Given 同日已归档 17 个 Codex token
+    When 后到扫描含真实 Claude 用量和全零 Codex
+    Then 主页仍显示 17 个归档 token
+
+  Scenario: 后到的纯缓存扫描覆盖统计窗口内无日明细的一天
+    Given Claude 归档包含 17 个日用量 token 和 100 个窗口缓存 token
+    And 窗口内的纯缓存日期没有日明细
+    When 另一设备扫描并提交该日的 100 个缓存 token
+    Then 主页只显示 17 个未覆盖的归档 token
+    And 重新归档或先扫描后归档得到相同结果
+    And 不同客户端或窗口终点的扫描保留原窗口缓存

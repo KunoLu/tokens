@@ -7,7 +7,7 @@ mode_note: 用户第 768 条确认全程 strict，第 1009 条继续，第 1126 
 status: "checking"
 branch: sync/v1.1.1-strict-pr3-archive-and-public-api
 created_at: '2026-12-17T09:57:35.754247+08:00'
-updated_at: "2026-12-17T10:31:30.196255+08:00"
+updated_at: "2026-12-17T11:07:17.843982+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 3 项 · 历史归档与公开用量 API
@@ -34,6 +34,8 @@ completed_at: null
 | 2026-12-17T10:05:32.277854+08:00 | in-progress | checking | OMP：完成实现和定向复验，进入精确提交验收 | DDIA confirmed、Legacy characterized、Refactoring proceed。旧基线复现公开 API 404、归档竞争双写入和缺上传参数，Bun 持久红灯 4 项。定向 23 项通过；独立 PostgreSQL 验证锁竞争、409、旧习惯和缓存，真实 Claude 归档验证无排名写入。手写与 Ponytail 复核已记录，浏览器和完整套件将在精确 SHA 重跑；等待独立审查。 |
 | 2026-12-17T10:27:50.980729+08:00 | checking | in-progress | OMP：开始第 1143 条退审复现和三项修复 | PR #44 远端与本地锁定 4ed0f373aff0d398f89e2b5bb0788b44482fba3a，工作树干净，基线 23bae743e6ca7b54bc51d65c767916fc2569cd67。按第 1146 条加持久红灯。 |
 | 2026-12-17T10:31:30.196255+08:00 | in-progress | checking | OMP：完成三项修复，进入精确提交验收 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项回环红灯；修后定向 77 通过，预验 Chromium 11 通过。混合日保留 43、旧别名 409、定序只见 17/100 或 42/200。等待精确 SHA 原生项目验证和 PR 独立复审。 |
+| 2026-12-17T11:03:25.013624+08:00 | checking | in-progress | OMP：开始第 1158 条退审复现及两项修复 | 本地、远端与 PR #44 绑定 744f5a7cfd987d65c707b4d4b4135098c99afe55，基线 23bae743e6ca7b54bc51d65c767916fc2569cd67。工作树干净，未发现同工作树并发写者。 |
+| 2026-12-17T11:07:17.843982+08:00 | in-progress | checking | OMP：完成第 1158 条两项修复及定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项正确预期红灯，修复预验 14 通过。提交后重跑精确 SHA 全套并等独立复审。 |
 
 ## 首轮退审 Book Gate Plan
 
@@ -44,3 +46,13 @@ completed_at: null
 | Refactoring | before-dev | 保留写锁、原始 JSON、发布 API 和归档响应协议 | planned |
 | DDD | before-dev | 复现已确定所需行为，无完整 grill | not-required |
 | Release Readiness | check | 精确提交、回环 PostgreSQL、旧新 CLI、原生报告及目检 | planned |
+
+## 第二轮退审 Book Gate Plan
+
+| 门禁 | 阶段 | 验收 | 初始状态 |
+|---|---|---|---|
+| DDIA | before-dev | 只排除可证实的零用量，统一旧键，缓存按窗口覆盖，与日明细共享快照 | planned |
+| Legacy | before-dev | 零值归档、混合扫描零值及纯缓存日三项正确预期的持久红灯 | planned |
+| Refactoring | before-dev | 共享覆盖谓词，保留锁、替换与写后缓存失效，零迁移 | planned |
+| DDD | before-dev | 复现和预期已明确，无需完整 grill | not-required |
+| Release Readiness | check | 精确提交全套、回环 PostgreSQL、真实 CLI、原生报告和 PNG 目检 | planned |

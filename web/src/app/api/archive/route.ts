@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
-import { matchingClientIds } from "@/lib/clientAliases";
+import { archiveCoverageClients } from "@/lib/archiveCoverage";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
 import { revalidateTag } from "next/cache";
@@ -194,26 +194,26 @@ export async function POST(request: Request) {
     // Serialize replacements from different devices. A local cutoff cannot
     // account for other machines or another export of the same client's days.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('archive'), hashtext(${session.id}))`);
-    const coverage = days.map(day => ({
-      date: day.date,
-      clients: [...new Set(Object.keys(day.clients).flatMap(matchingClientIds))],
-    }));
+    const coverage = days.map(({ date, clients, tokens, cost }) => ({ date, clients, tokens, cost }));
     const [overlap] = await tx.execute<{ date: string }>(sql`
       WITH incoming AS (
-        SELECT * FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb) AS i(date date, clients text[])
+        SELECT i.date, ${archiveCoverageClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS clients
+        FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb)
+          AS i(date date, clients jsonb, tokens bigint, cost numeric)
       ), existing AS (
-        SELECT d.date, d.source_breakdown FROM daily_breakdown d
-        JOIN submissions s ON d.submission_id = s.id
-        WHERE s.user_id = ${session.id} AND (d.tokens > 0 OR d.cost > 0)
+        SELECT d.date, ${archiveCoverageClients(sql`d.source_breakdown`, sql`d.tokens > 0 OR d.cost > 0`, { scan: true })} AS clients
+        FROM daily_breakdown d JOIN submissions s ON d.submission_id = s.id
+        JOIN incoming i ON i.date = d.date
+        WHERE s.user_id = ${session.id}
         UNION ALL
-        SELECT date, source_breakdown FROM archived_breakdown
-        WHERE user_id = ${session.id} AND origin <> ${origin}
+        SELECT a.date, ${archiveCoverageClients(sql`a.source_breakdown`, sql`a.tokens > 0 OR a.cost > 0`)} AS clients
+        FROM archived_breakdown a JOIN incoming i ON i.date = a.date
+        WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
       )
       SELECT i.date::text AS date FROM incoming i JOIN existing e USING (date)
-      WHERE 'unknown' = ANY(i.clients) OR e.source_breakdown ? 'unknown'
-        OR e.source_breakdown ?| i.clients
-        OR jsonb_typeof(e.source_breakdown) IS DISTINCT FROM 'object'
-        OR e.source_breakdown = '{}'::jsonb
+      WHERE i.clients && e.clients
+        OR ('unknown' = ANY(i.clients) AND cardinality(e.clients) > 0)
+        OR ('unknown' = ANY(e.clients) AND cardinality(i.clients) > 0)
       ORDER BY i.date
       LIMIT 1`);
     if (overlap) return overlap.date;
