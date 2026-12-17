@@ -1,6 +1,6 @@
 import { eq, sql, type SQLWrapper } from "drizzle-orm";
 import {
-  archiveCacheDayClients, archiveCoverageClients, archiveWindowCoversDate,
+  archiveCacheDayClients, archiveCoverageClients, archiveWindowCoversDate, archiveWindowLowerBound,
 } from "@/lib/archiveCoverage";
 import { normalizeClientId } from "@/lib/clientAliases";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
@@ -106,20 +106,35 @@ export async function loadArchivedProfileUsage(userId: string): Promise<ArchiveS
     if ([...archives.keys()].some(origin => !incomplete.has(origin))) {
       const windows = await tx.select({
         origin: archivedWindowTotals.origin,
+        start: archiveWindowLowerBound(archivedWindowTotals.windowStart, archivedWindowTotals.totals).as("effective_start"),
+        end: archivedWindowTotals.windowEnd,
         totals: archivedWindowTotals.totals,
         coveredClients: windowCacheCoverage(userId).as("covered_clients"),
-      }).from(archivedWindowTotals).where(eq(archivedWindowTotals.userId, userId));
-      for (const { origin, totals, coveredClients } of windows) {
+      }).from(archivedWindowTotals).where(eq(archivedWindowTotals.userId, userId)).orderBy(archivedWindowTotals.origin);
+      const visible: { start: string | null; end: string; clients: Set<string> }[] = [];
+      for (const { origin, start, end, totals, coveredClients } of windows) {
         const summary = archives.get(origin);
         if (!summary || incomplete.has(origin)) continue;
-        // Cache-only days may have no archived day row. The window total does
-        // not reveal which day supplied its cache, so hide it on overlap.
+        // Start with daily coverage. For old overlapping windows, keep the
+        // first visible share in origin order. There is no daily cache split.
         const covered = new Set(coveredClients);
-        if (covered.has("unknown")) continue;
-        for (const [id, models] of Object.entries(totals)) {
-          if (covered.has(normalizeClientId(id)) || (id === "unknown" && covered.size > 0)) continue;
-          for (const model of Object.values(models)) summary.cache += model.cacheRead + model.cacheWrite;
+        for (const earlier of visible) {
+          if ((start === null || start < earlier.end) && (earlier.start === null || earlier.start < end)) {
+            for (const id of earlier.clients) covered.add(id);
+          }
         }
+        if (covered.has("unknown")) continue;
+        const clients = new Set<string>();
+        for (const [id, models] of Object.entries(totals)) {
+          const client = normalizeClientId(id);
+          if (covered.has(client) || (client === "unknown" && covered.size > 0)) continue;
+          const cache = Object.values(models).reduce((sum, model) => sum + model.cacheRead + model.cacheWrite, 0);
+          if (cache > 0) {
+            summary.cache += cache;
+            clients.add(client);
+          }
+        }
+        if (clients.size > 0) visible.push({ start, end, clients });
       }
     }
 

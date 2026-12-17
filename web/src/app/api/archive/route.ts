@@ -4,7 +4,7 @@ import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
 import {
   archiveCacheDayClients, archiveClientsOverlap, archiveCoverageClients,
-  archiveWindowClients, archiveWindowCoversDate,
+  archiveWindowClients, archiveWindowCoversDate, archiveWindowLowerBound,
 } from "@/lib/archiveCoverage";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
@@ -216,12 +216,14 @@ export async function POST(request: Request) {
     // account for other machines or another export of the same client's days.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('archive'), hashtext(${session.id}))`);
     const coverage = days.map(({ date, clients, tokens, cost }) => ({ date, clients, tokens, cost }));
-    const [overlap] = await tx.execute<{ date: string }>(sql`
+    const [overlap] = await tx.execute<{ date: string | null }>(sql`
       WITH incoming AS (
         SELECT i.date, ${archiveCoverageClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS clients,
           ${archiveCacheDayClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS cache_clients
         FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb)
           AS i(date date, clients jsonb, tokens bigint, cost numeric)
+      ), incoming_window AS (
+        SELECT ${JSON.stringify(totals ?? {})}::jsonb AS totals
       ), existing AS (
         SELECT d.date, ${archiveCoverageClients(sql`d.source_breakdown`, sql`d.tokens > 0 OR d.cost > 0`, { scan: true })} AS clients
         FROM daily_breakdown d JOIN submissions s ON d.submission_id = s.id
@@ -242,17 +244,25 @@ export async function POST(request: Request) {
           AND ${archiveClientsOverlap(sql`i.cache_clients`, archiveWindowClients(sql`w.totals`))}
         UNION ALL
         SELECT a.date FROM archived_breakdown a
-        CROSS JOIN (SELECT ${JSON.stringify(totals ?? {})}::jsonb AS totals) w
+        CROSS JOIN incoming_window w
         WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
           AND ${archiveWindowCoversDate(sql`a.date`, sql`${storedStart}::date`, sql`${scannedFrom}::date`, sql`w.totals`)}
           AND ${archiveClientsOverlap(
             archiveCacheDayClients(sql`a.source_breakdown`, sql`a.tokens > 0 OR a.cost > 0`),
             archiveWindowClients(sql`w.totals`),
           )}
+        UNION ALL
+        SELECT NULL::date FROM archived_window_totals w CROSS JOIN incoming_window i
+        WHERE w.user_id = ${session.id} AND w.origin <> ${origin}
+          AND w.window_end > coalesce(${windowStart ?? null}::date, '-infinity'::date)
+          AND ${scannedFrom}::date > coalesce(
+            ${archiveWindowLowerBound(sql`w.window_start`, sql`w.totals`)}, '-infinity'::date
+          )
+          AND ${archiveClientsOverlap(archiveWindowClients(sql`i.totals`), archiveWindowClients(sql`w.totals`))}
       ) conflicting
       ORDER BY conflicting.date
       LIMIT 1`);
-    if (overlap) return overlap.date;
+    if (overlap) return overlap;
 
     for (let i = 0; i < rows.length; i += 500) {
       await tx
@@ -329,7 +339,9 @@ export async function POST(request: Request) {
   if (conflict) {
     return NextResponse.json({
       error: "Overlapping usage",
-      detail: `Existing scans or another archive already cover ${conflict}. No data was replaced.`,
+      detail: conflict.date
+        ? `Existing scans or another archive already cover ${conflict.date}. No data was replaced.`
+        : "Another archive has an overlapping cache window. No data was replaced.",
     }, { status: 409 });
   }
   try {

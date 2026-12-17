@@ -83,13 +83,15 @@ export function archiveClientsOverlap(a: SQLWrapper, b: SQLWrapper) {
     OR ('unknown' = ANY(${b}::text[]) AND cardinality(${a}) > 0))`;
 }
 
+export function archiveWindowLowerBound(start: SQLWrapper, totals: SQLWrapper) {
+  // The stored start of a legacy window is only a display label.
+  return sql<string | null>`CASE WHEN jsonb_path_exists(
+    ${totals}, 'strict $.*.* ? (@.windowStartVerified == true)'
+  ) THEN ${start} END`;
+}
+
 export function archiveWindowCoversDate(
   date: SQLWrapper, start: SQLWrapper, end: SQLWrapper, totals: SQLWrapper,
 ) {
-  // Legacy rows stored the first non-zero day as a label, not a proven
-  // lower bound. Retain that date on disk but do not use it to rule out overlap.
-  return sql`${date} < ${end} AND (
-    ${date} >= ${start}
-    OR NOT jsonb_path_exists(${totals}, 'strict $.*.* ? (@.windowStartVerified == true)')
-  )`;
+  return sql`${date} < ${end} AND ${date} >= coalesce(${archiveWindowLowerBound(start, totals)}, '-infinity'::date)`;
 }

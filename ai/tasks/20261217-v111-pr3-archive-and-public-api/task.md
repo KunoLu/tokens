@@ -7,7 +7,7 @@ mode_note: 用户第 768 条确认全程 strict，第 1009 条继续，第 1126 
 status: "checking"
 branch: sync/v1.1.1-strict-pr3-archive-and-public-api
 created_at: '2026-12-17T09:57:35.754247+08:00'
-updated_at: "2026-12-17T11:26:36.071786+08:00"
+updated_at: "2026-12-17T11:47:26.963913+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 3 项 · 历史归档与公开用量 API
@@ -38,6 +38,8 @@ completed_at: null
 | 2026-12-17T11:07:17.843982+08:00 | in-progress | checking | OMP：完成第 1158 条两项修复及定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项正确预期红灯，修复预验 14 通过。提交后重跑精确 SHA 全套并等独立复审。 |
 | 2026-12-17T11:20:57.147632+08:00 | checking | in-progress | OMP：开始第 1179 条退审复现及两项修复 | 本地、远端与 PR #44 为 64c72d133829bae35c0f8e0588643011fa6efd53，基线 23bae743e6ca7b54bc51d65c767916fc2569cd67。工作树干净，未发现并发写入。 |
 | 2026-12-17T11:26:36.071786+08:00 | in-progress | checking | OMP：修复第 1179 条两项重叠并通过定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版两项回环红灯，修后定向两项通过，正反序、并发、重交、旧 CLI、旧数据和范围对照通过。进入精确提交验证，等待独立复审。 |
+| 2026-12-17T11:43:51.233085+08:00 | checking | in-progress | OMP：开始第 1194 条退审复现及两项修复 | 本地、远端与 PR #44 锁定 12ce20ee719f26497158b9c50705403381aa01bf；未见同工作树并发写者。 |
+| 2026-12-17T11:47:26.963913+08:00 | in-progress | checking | OMP：第 1194 条窗口冲突与 CLI 日期兼容修复通过定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项正确预期红灯，修后四项定向通过，含真实 CLI、回环 PostgreSQL、浏览器及替换快照。进入精确提交验收，等待独立复审。 |
 
 ## 首轮退审 Book Gate Plan
 
@@ -68,3 +70,13 @@ completed_at: null
 | Refactoring | before-dev | 共享客户端及窗口覆盖规则，保留原事务和缓存入口，无迁移 | planned |
 | DDD | before-dev | 第 1179 条已明确契约与可重放案例，无需完整 grill | not-required |
 | Release Readiness | check | 精确提交全套、回环 PostgreSQL、原生报告与 PNG 目检 | planned |
+
+## 第四轮退审 Book Gate Plan
+
+| 门禁 | 阶段 | 验收 | 初始状态 |
+|---|---|---|---|
+| DDIA | before-dev | 用户锁内拒绝不同来源同客户端重叠窗口，读取同快照按稳定顺序选取可展示窗口 | planned |
+| Legacy | before-dev | 两窗冲突、已存重复与非字符串首会话日期的持久回归 | planned |
+| Refactoring | before-dev | 复用客户端和区间判断、现有事务与回退，不改存储结构 | planned |
+| DDD | before-dev | 第 1194 条已明确契约与回归，无需完整 grill | not-required |
+| Release Readiness | check | 精确提交全套、回环 PostgreSQL、真实 CLI、原生报告和 PNG 目检 | planned |

@@ -134,3 +134,136 @@ export function registerArchiveWindowCases({test, expect, scope, user, archive, 
     }
   });
 }
+
+export function registerArchiveWindowOverlapCases({test, expect, scope, user, archive, post, archiveRows, cliFixture, client, sql}) {
+  function window(origin, date, {id = "claude", start = "2025-01-01", end = "2025-01-07", read = 100, write = 0} = {}) {
+    const payload = archive(origin, [date], id);
+    const usage = {tokens:17, input:17, output:0, cost:0, cacheRead:0, cacheWrite:0};
+    Object.assign(payload.days[0], usage, {clients: {[id]: {...usage, models: {[client]: usage}}}});
+    Object.assign(payload, {windowStart:start, scannedFrom:end,
+      windowTotals: {[id]: {[client]: {cacheRead:read, cacheWrite:write}}}});
+    return payload;
+  }
+
+  const windowRows = account => sql`select origin, window_start::text, window_end::text, totals
+    from archived_window_totals where user_id=${account.id} order by origin`;
+  const profilePath = account => "/api/users/" + account.username;
+
+  test("不同来源的缓存窗口重叠时只接受一份", scope("windowOverlap"), async ({request}) => {
+    for (const variant of ["forward", "reverse", "parallel", "partial", "adjacent", "legacy", "other-client", "zero", "alias"]) {
+      const account = await user("windows-" + variant);
+      const first = window("first", "2025-01-01", variant === "alias" ? {id:"kilocode"} : {});
+      const second = window("second", "2025-01-05", {
+        id: variant === "other-client" ? "codex" : variant === "alias" ? "kilo" : "claude",
+        start: variant === "partial" ? "2025-01-04" : variant === "adjacent" || variant === "legacy" ? "2025-01-05" : "2025-01-01",
+        read: 0, write: variant === "zero" ? 0 : 100,
+      });
+      if (variant === "adjacent" || variant === "legacy") first.scannedFrom = "2025-01-05";
+      if (variant === "legacy") delete second.windowStart;
+      const conflict = !["adjacent", "other-client", "zero"].includes(variant);
+      const accept = async entry => (await post(request, account, entry)).status();
+      const order = variant === "reverse" ? [second, first] : [first, second];
+      const statuses = variant === "parallel" ? await Promise.all(order.map(accept))
+        : [await accept(order[0]), await accept(order[1])];
+      const rows = await archiveRows(account);
+      const windows = await windowRows(account);
+      console.log("WINDOW_OVERLAP", JSON.stringify({variant,statuses,rows,windows}));
+      expect.soft(variant === "parallel" ? [...statuses].sort() : statuses).toEqual([200, conflict ? 409 : 200]);
+      const winner = order[statuses.indexOf(200)];
+      if (conflict) {
+        expect.soft(rows).toHaveLength(1);
+        expect.soft(rows[0]).toMatchObject({origin:winner.origin, date:winner.days[0].date});
+        expect.soft(Number(rows[0]?.tokens)).toBe(17);
+        expect.soft(windows.map(row => row.origin)).toEqual([winner.origin]);
+        if (statuses.includes(409)) {
+          const loser = order[statuses.indexOf(409)];
+          const safe = window(loser.origin, "2025-01-08", {start:"2025-01-07", end:"2025-01-09"});
+          expect(await accept(safe)).toBe(200);
+          const before = [await archiveRows(account), await windowRows(account)];
+          expect(await accept(loser)).toBe(409);
+          expect([await archiveRows(account), await windowRows(account)]).toEqual(before);
+          const updated = window(safe.origin, "2025-01-08", {start:"2025-01-07", end:"2025-01-09", read:30});
+          expect(await accept(updated)).toBe(200);
+          expect((await (await request.get(profilePath(account))).json()).archives).toEqual(expect.arrayContaining([
+            expect.objectContaining({origin:updated.origin, cache:30}),
+          ]));
+        }
+      } else {
+        expect.soft(windows).toHaveLength(2);
+      }
+    }
+  });
+
+  test("已存的重叠缓存窗口只展示一次", scope("legacyWindows"), async ({page, request}) => {
+    const account = await user("stored-windows");
+    const first = window("a-first", "2025-01-01", {id:"kilo"});
+    const second = window("b-second", "2025-01-05", {id:"kilocode", read:0, write:100});
+    const next = window("c-adjacent", "2025-01-08", {id:"kilo", start:"2025-01-07", end:"2025-01-10", read:20});
+    const other = window("d-other", "2025-01-04", {id:"codex", read:50});
+    for (const payload of [second, other, first, next]) {
+      const {origin, days:[day], windowStart, scannedFrom, windowTotals} = payload;
+      await sql`insert into archived_breakdown (user_id, origin, date, tokens, cost, input_tokens, output_tokens, source_breakdown)
+        values (${account.id}, ${origin}, ${day.date}, ${day.tokens}, ${day.cost}, ${day.input}, ${day.output}, ${sql.json(day.clients)})`;
+      const totals = Object.fromEntries(Object.entries(windowTotals).map(([id, models]) => [
+        id, Object.fromEntries(Object.entries(models).map(([id, usage]) => [id, {...usage, windowStartVerified:true}])),
+      ]));
+      await sql`insert into archived_window_totals (user_id, origin, window_start, window_end, totals)
+        values (${account.id}, ${origin}, ${windowStart}, ${scannedFrom}, ${sql.json(totals)})`;
+    }
+    const before = await windowRows(account);
+    const {archives} = await (await request.get(profilePath(account))).json();
+    console.log("STORED_WINDOWS", JSON.stringify({archives, rows:before}));
+    expect(archives.map(({origin, tokens, cache}) => [origin, tokens, cache])).toEqual([
+      ["a-first",17,100],["b-second",17,0],["c-adjacent",17,20],["d-other",17,50],
+    ]);
+    expect((await (await request.get(profilePath(account))).json()).archives).toEqual(archives);
+    expect(await windowRows(account)).toEqual(before);
+    for (const width of [1280,390]) {
+      await page.setViewportSize({width,height:844});
+      await page.goto("/u/" + account.username);
+      const card = page.getByText("b-second · 2025-01-05", {exact:true}).locator("..");
+      await expect(card).toContainText("17 tokens");
+      await expect(card).not.toContainText("cache tokens");
+      await card.scrollIntoViewIfNeeded();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await page.screenshot({path:join(process.env.ARCHIVE_EVIDENCE, "window-dedup-" + width + ".png")});
+    }
+  });
+
+  test("非字符串首会话日期不影响可核验的 Claude 归档", scope("invalidFirstSession"), async ({request}) => {
+    for (const [label, firstSessionDate, expected] of [
+      ["number", 0, undefined], ["object", {}, undefined], ["array", [], undefined],
+      ["absent", undefined, undefined], ["invalid", "2025-02-30", undefined],
+      ["offset", "2025-01-02T00:30:00+08:00", "2025-01-01"],
+    ]) {
+      const account = await user("first-session-" + label);
+      const fixture = await cliFixture("2025-01-04", "first-session-" + label, account.token);
+      const stats = {
+        firstSessionDate, lastComputedDate:"2025-01-04",
+        dailyModelTokens:[
+          {date:"2025-01-02",tokensByModel:{[client]:17}},
+          {date:"2025-01-04",tokensByModel:{[client]:5}},
+        ],
+        modelUsage:{[client]:{inputTokens:10,outputTokens:12,cacheReadInputTokens:150,cacheCreationInputTokens:5}},
+      };
+      const path = join(fixture.claude, "stats-cache.json");
+      await writeFile(path, JSON.stringify(stats));
+      const args = ["import", "claude-stats-cache"];
+      const preview = await fixture.call(args).then(result => JSON.parse(result.stdout), error => {
+        console.log("INVALID_FIRST_SESSION", JSON.stringify({label,error:error.stderr}));
+        return null;
+      });
+      expect.soft(preview?.days[0].tokens).toBe(17);
+      expect.soft(preview?.windowTotals.claude[client].cacheRead).toBe(100);
+      if (!preview) continue;
+      expect(preview.windowStart).toBe(expected);
+      await fixture.call([...args, "--upload"]);
+      const {archives} = await (await request.get(profilePath(account))).json();
+      expect(archives).toMatchObject([{tokens:17, cache:100}]);
+      const [stored] = await windowRows(account);
+      expect(stored.totals.claude[client].windowStartVerified).toBe(expected ? true : undefined);
+      await writeFile(path, JSON.stringify({...stats, dailyModelTokens:[{date:"2025-01-04",tokensByModel:{[client]:6}}]}));
+      await expect(fixture.call(args)).rejects.toThrow(/Claude usage differs/);
+    }
+  });
+}

@@ -11,7 +11,7 @@ struct Stats {
     daily_model_tokens: Vec<Daily>,
     model_usage: BTreeMap<String, Lifetime>,
     last_computed_date: Option<String>,
-    first_session_date: Option<String>,
+    first_session_date: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -89,17 +89,21 @@ pub(super) fn reconstruct(
 
     // Daily token rows can omit cache-only sessions. A first-session date
     // bounds the lifetime totals; a first non-zero day alone does not.
-    let first_session = stats.first_session_date.as_deref().and_then(|value| {
-        parse_calendar_date(value).ok().or_else(|| {
-            let timestamp = DateTime::parse_from_rfc3339(value).ok()?;
-            let local_day = timezone.day_key(timestamp.timestamp_millis());
-            Some(
-                parse_calendar_date(&local_day)
-                    .ok()?
-                    .min(timestamp.date_naive()),
-            )
-        })
-    });
+    let first_session = stats
+        .first_session_date
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| {
+            parse_calendar_date(value).ok().or_else(|| {
+                let timestamp = DateTime::parse_from_rfc3339(value).ok()?;
+                let local_day = timezone.day_key(timestamp.timestamp_millis());
+                Some(
+                    parse_calendar_date(&local_day)
+                        .ok()?
+                        .min(timestamp.date_naive()),
+                )
+            })
+        });
     let mut days = Vec::new();
     let mut seen = BTreeSet::new();
     let mut historical = BTreeMap::new();
