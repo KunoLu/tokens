@@ -7,7 +7,7 @@ mode_note: 用户第 765 / 768 条确认 v1.1.1 全程 strict，经第 880 条�
 status: "checking"
 branch: sync/v1.1.1-strict-pr2-codex-magpie-routes
 created_at: '2026-12-16T21:53:07.643903+08:00'
-updated_at: "2026-12-17T08:28:15.896747+08:00"
+updated_at: "2026-12-17T09:09:32.121731+08:00"
 completed_at: null
 ---
 # Tokens v1.1.1 第 2 项 · Codex Magpie 路由归因
@@ -53,3 +53,5 @@ completed_at: null
 | 2026-12-17T08:13:14.549285+08:00 | in-progress | checking | OMP：完成第 1049 条本机复验，进入精确提交验证和独立复审 | 52 通过、4 产品红灯；修复后 87 定向通过。原生 HTTP 红灯保留，真实两版载荷定向重放匹配，进入精确提交全套验收。 |
 | 2026-12-17T08:24:27.802182+08:00 | checking | in-progress | OMP：开始第 1066 条旧端混合重交修复 | 锁定 05896e4806e57ff311c02776fdd03affc0abea62。复审结论齐备；登记适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
 | 2026-12-17T08:28:15.896747+08:00 | in-progress | checking | OMP：完成第 1066 条本机复验，进入精确提交验证和独立复审 | 第 1066 条定向父版实测 59 通过、2 产品红灯，修复后 92 通过。回环 HTTP/PostgreSQL 父版复现两处漏费；补充单消息候选行和大组件容量下界，DDIA confirmed、Legacy characterized、Refactoring proceed。精确提交全套验收后交独立复审，证据见 review-cycle-9。 |
+| 2026-12-17T09:03:40.619255+08:00 | checking | in-progress | OMP：开始第 1084 条旧端混合重交修复 | 锁定 2f68699185b43d40c3a45ab90d5f8f285d208797。复审结论齐备；登记适用 before-dev、DDIA、Legacy、Refactoring，先建持久红灯。 |
+| 2026-12-17T09:09:32.121731+08:00 | in-progress | checking | OMP：完成第 1084 条本机复验，进入精确提交验证和独立复审 | 两个跨组反例从父版 63 通过、2 失败修正为本地 96 定向通过。真实同价上传证明唯一行内归属仍可有不同增量报价，保留实际历史计数与保守报价。DDIA confirmed，Legacy characterized，Refactoring proceed，精确提交验证待完成。证据目录 review-cycle-10。 |

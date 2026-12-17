@@ -581,6 +581,83 @@ function singleMessageHosts(
   return hosts.size ? hosts : undefined;
 }
 
+type LegacyCodexGroup = {
+  history: Map<string, UsageCounts>;
+  historical: LegacyCodexRow;
+  keys: Set<string>;
+  routes: RouteCapacity[];
+  routeBindings: number;
+  canCheckRoutes: boolean;
+};
+
+function canCoverLegacyGroup(
+  group: LegacyCodexGroup,
+  incoming: Record<string, ModelBreakdownData>,
+  modelsByKey: Map<string, string[]>,
+  host?: [string, UsageCounts],
+): boolean {
+  const { history, keys, routes, routeBindings } = group;
+  const modelIds = [...history.keys()];
+  const indices = new Map(modelIds.map((id, index) => [id, index]));
+  const rows = [...keys].filter((key) => Object.hasOwn(incoming, key)).map((key) => ({
+    usage: key === host?.[0] ? host[1] : incoming[key],
+    suppliers: modelsByKey.get(key)!.map((id) => indices.get(id)!),
+  }));
+  const useFlow = routeBindings + modelIds.length <= maxFlowRouteBindings;
+  const adjusted = routes.map((route) =>
+    route.key === host?.[0] ? { ...route, usage: host[1] } : route
+  );
+
+  // These are necessary bounds, not a reconstruction of individual
+  // messages. Each part and message count must be supplied without using
+  // the same historical capacity twice across legacy rows.
+  for (const field of ["messages", ...tokenParts] as const) {
+    const capacity = modelIds.map((model) => history.get(model)![field]);
+    const demands = rows.map(({ usage, suppliers }) => ({ amount: usage[field], suppliers }));
+    if (!fitsUsageLowerBounds(capacity, demands) || (useFlow && !canSupplyUsage(capacity, demands))) return false;
+  }
+  return hasCapacityForHistory(history, adjusted, useFlow);
+}
+
+function filterSingleMessageHosts(
+  hosts: Map<string, UsageCounts>,
+  growth: UsageCounts,
+  groups: LegacyCodexGroup[],
+  incoming: Record<string, ModelBreakdownData>,
+  modelsByKey: Map<string, string[]>,
+): Map<string, UsageCounts> | undefined {
+  const possible = new Map(hosts);
+  for (const group of groups) {
+    const { history, historical, keys, routeBindings, canCheckRoutes } = group;
+    const excess = modelUsageDelta(emptyUsage, historical);
+    for (const key of keys) {
+      if (!Object.hasOwn(incoming, key)) continue;
+      for (const field of usageCounts) excess[field] += incoming[key][field];
+    }
+    if (usageCounts.every((field) => excess[field] === 0)) {
+      // Groups have disjoint legacy keys. Removing a message from this
+      // unchanged group would leave its history under-covered.
+      for (const key of keys) possible.delete(key);
+      if (canCheckRoutes && !canCoverLegacyGroup(group, incoming, modelsByKey)) return;
+      continue;
+    }
+    if (!usageCounts.every((field) => excess[field] === growth[field])) return;
+
+    for (const key of possible.keys()) {
+      if (!keys.has(key)) possible.delete(key);
+    }
+    // When several candidate rows survive the group totals, keep the
+    // per-row bounds if repeating the allocation would be too expensive.
+    const bindings = routeBindings + history.size;
+    if (!canCheckRoutes || (possible.size > 1 && possible.size * bindings > maxFlowRouteBindings)) continue;
+    for (const host of possible) {
+      if (!canCoverLegacyGroup(group, incoming, modelsByKey, host)) possible.delete(host[0]);
+    }
+  }
+  // An inconsistent snapshot provides no additional overlap evidence.
+  return possible.size ? possible : undefined;
+}
+
 // A served model may aggregate direct traffic and several routes. If models
 // share a route, its legacy row can only cover the combined history once.
 function firstLegacyCodexBasis(
@@ -624,8 +701,7 @@ function firstLegacyCodexBasis(
     )) complete = false;
   }
 
-  const hosts = singleMessageHosts(stored, submitted, modelsByKey, requiredModelsByRoute);
-  const groupedGrowth = { ...emptyUsage };
+  const groups: LegacyCodexGroup[] = [];
   for (const modelId of pending) {
     const group = [modelId];
     const history = new Map<string, UsageCounts>();
@@ -655,13 +731,24 @@ function firstLegacyCodexBasis(
       routes.push({ key, owners, usage: incoming[key] });
       routeBindings += owners.length;
     }
-    // Keep the linear bounds for large components without building a flow graph.
-    const useFlow = routeBindings <= maxFlowRouteBindings;
     const canCheckRoutes = Number.isSafeInteger(historical.tokens) &&
       [...history.values()].every(hasCompleteTokenUsage) &&
       routes.every(({ usage, owners }) =>
         hasCompleteTokenUsage(usage) && usage.messages >= owners.length
       );
+    groups.push({ history, historical, keys, routes, routeBindings, canCheckRoutes });
+  }
+
+  const rowHosts = singleMessageHosts(stored, submitted, modelsByKey, requiredModelsByRoute);
+  const checkedHosts = complete && rowHosts
+    ? filterSingleMessageHosts(rowHosts, modelUsageDelta(submitted, stored), groups, incoming, modelsByKey)
+    : undefined;
+  const hosts = checkedHosts ?? rowHosts;
+  const exclusiveHost = checkedHosts?.size === 1 ? checkedHosts.entries().next().value : undefined;
+  const groupedGrowth = { ...emptyUsage };
+  for (const { history, historical, keys, routes, routeBindings, canCheckRoutes } of groups) {
+    // Keep the linear bounds for large components without building a flow graph.
+    const useFlow = routeBindings <= maxFlowRouteBindings;
     let originalCapacity: boolean | undefined;
 
     const matching = [...keys].filter((key) => {
@@ -719,8 +806,12 @@ function firstLegacyCodexBasis(
     // without dividing the preserved usage or price among overlapping keys.
     const growth = { ...emptyUsage };
     for (const key of matching) {
-      const counts = modelUsageDelta(incoming[key]);
-      basis.set(key, counts);
+      const counts = key === exclusiveHost?.[0] && !requiredModelsByRoute.has(key)
+        ? exclusiveHost[1]
+        : modelUsageDelta(incoming[key]);
+      // The location can be known even when an overlapping legacy row's
+      // quote cannot be split. The new full quote will anchor later replays.
+      if (counts.messages) basis.set(key, counts);
       for (const field of usageCounts) growth[field] += counts[field];
     }
     for (const field of usageCounts) {

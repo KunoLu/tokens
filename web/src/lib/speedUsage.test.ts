@@ -644,6 +644,51 @@ describe("model route metadata", () => {
     expect(merge([...incoming].reverse())).toEqual(result);
   });
 
+  for (const variant of ["forced", "forced-route", "direct-growth", "ambiguous"] as const) {
+    test(`single-message growth checks every history component: ${variant}`, () => {
+      const row = (key: string, input: number, output: number, messages: number, cost = 0, routes?: string[]) =>
+        contrib("codex", key, 0, 0, messages, {
+          tokens: splitUsage({ input, output }), cost, routes, speedUsage: [],
+        });
+      const forced = variant === "forced" || variant === "forced-route";
+      const history = aggregate([
+        row("gpt-5", 100, 100, 4, 0.0012, ["group/in", "group/out"]),
+        row("gpt-5-mini", 21, 20, 2, 0.000242, ["group/mini"]),
+      ]);
+      const incoming = [
+        row("group/in", forced ? 100 : 80, 0, 2),
+        row("group/out", 0, forced ? 100 : 80, forced ? 2 : 1),
+        row("gpt-5", 20, 20, 1, 0.00024),
+        row("group/mini", variant === "forced-route" || variant === "ambiguous" ? 21 : 1,
+          variant === "forced-route" || variant === "ambiguous" ? 20 : 0,
+          variant === "forced-route" || variant === "ambiguous" ? 2 : 1),
+      ];
+      if (variant !== "forced-route") {
+        const repeat = variant === "direct-growth";
+        incoming.push(row("gpt-5-mini", repeat ? 40 : 20, repeat ? 40 : 20, repeat ? 2 : 1,
+          repeat ? 0.00048 : 0.00024));
+      }
+      const merge = (base: Record<string, ClientBreakdownData>, rows: Contribution[]) =>
+        mergeClientBreakdownsWithRegressionGuard(
+          JSON.parse(JSON.stringify(base)), aggregate(rows), new Set(["codex"]),
+        ).merged;
+      const result = merge(history, incoming);
+      expect(result.codex.tokens).toBe(281);
+      expect(result.codex.cost).toBeCloseTo(forced ? 0.001682 : 0.001442, 10);
+      expect(merge(history, [...incoming].reverse())).toEqual(result);
+      expect(merge(result, [...incoming].reverse())).toEqual(result);
+      if (variant === "direct-growth") {
+        expect(result.codex.legacyCodexRows?.["gpt-5-mini"]).toMatchObject({
+          tokens: 80, messages: 2, quotedCost: 0.00048,
+        });
+        const grown = incoming.map((part) => part.modelId === "gpt-5-mini"
+          ? row("gpt-5-mini", 41, 40, 3, 0.000482)
+          : part);
+        expect(merge(result, grown).codex.cost).toBeCloseTo(0.001444, 10);
+      }
+    });
+  }
+
   for (const bindings of [255, 256, 257]) {
     test(`first legacy growth retains message and part bounds at ${bindings} route bindings`, () => {
       const keys = Array.from({ length: 5 }, (_, model) => [
