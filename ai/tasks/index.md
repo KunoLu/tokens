@@ -29,6 +29,7 @@
 - [20261211-v110-pr1-cli-prune-ci](20261211-v110-pr1-cli-prune-ci/task.md)
 - [20261216-v111-pr1-scanners-clients](20261216-v111-pr1-scanners-clients/task.md)
 - [20261216-v111-pr2-codex-magpie-routes](20261216-v111-pr2-codex-magpie-routes/task.md)
+- [20261217-v111-pr3-archive-and-public-api](20261217-v111-pr3-archive-and-public-api/task.md)
 - [brand-sweep](archive/2026-Q3/brand-sweep/task.md)
 - [prod-docker-assets](archive/2026-Q3/prod-docker-assets/task.md)
 - [scripts-ref-and-automation](archive/2026-Q3/scripts-ref-and-automation/task.md)

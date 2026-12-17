@@ -4,7 +4,7 @@ import * as schema from "./db/schema";
 
 // Every db.select() chain resolves to the next queued result, in the order
 // getPublicProfileResponse issues them: user, stats, latest submission,
-// daily rows, archived count. db.execute() serves the rank query.
+// daily rows, archived days and optional window totals. db.execute() serves the rank query.
 const selectResults: unknown[][] = [];
 function chain(result: unknown[]) {
   const builder: Record<string, unknown> = {};
@@ -80,7 +80,7 @@ test("public profile preserves and merges nested model speedUsage across devices
         ]),
       }),
     ],
-    [{ days: 0 }],
+    [],
   );
 
   const response = await getPublicProfileResponse(
@@ -153,6 +153,57 @@ test("routes merge across devices and days only for the actual model", async () 
   expect(merged.clients[0].models["gpt-5"].routes).toEqual(["auto/b", "group/a"]);
 });
 
+test("scans supersede archive days and invalidate indivisible cache totals without changing rank usage", async () => {
+  const origin = "claude-stats-cache";
+  for (const covered of [false, true]) {
+    selectResults.push(
+      [{ id: "u1", username: "alice", bannedAt: null }],
+      [{ totalTokens: 77 }],
+      [],
+      [claudeRow({ opus: model(77) })],
+      [
+        { origin, date: "2020-01-02", tokens: 20, covered },
+        { origin, date: "2020-01-01", tokens: 13, covered: false },
+      ],
+      [{ origin, totals: { claude: { opus: { cacheRead: 100, cacheWrite: 7 } } } }],
+    );
+    const response = await getPublicProfileResponse(
+      new Request("http://tokens.internal/api/users/alice"),
+      { params: Promise.resolve({ username: "alice" }) },
+    );
+    const body = await response.json();
+    expect(body.stats.totalTokens).toBe(77);
+    expect(body.modelUsage[0].tokens).toBe(77);
+    expect(body.archives).toEqual([{
+      origin, start: "2020-01-01", end: covered ? "2020-01-01" : "2020-01-02",
+      tokens: covered ? 13 : 33, cache: covered ? 0 : 107,
+    }]);
+  }
+});
+
+test("the all-time API includes models older than the profile chart", async () => {
+  for (const scope of ["chart", "period"] as const) {
+    selectResults.push(
+      [{ id: "u1", username: "alice", bannedAt: null }],
+      [{ totalTokens: 100 }],
+      [],
+      [
+        { ...claudeRow({ opus: model(23) }), date: "2020-01-01" },
+        claudeRow({ opus: model(77) }),
+      ],
+      [],
+    );
+    const response = await getPublicProfileResponse(
+      new Request("http://tokens.internal/api/users/alice"),
+      { params: Promise.resolve({ username: "alice" }) },
+      scope,
+    );
+    const body = await response.json();
+    expect(body.modelUsage[0].tokens).toBe(scope === "chart" ? 77 : 100);
+    expect(body.stats.activeDays).toBe(scope === "chart" ? 1 : 2);
+  }
+});
+
 test("model speed totals merge clients and follow the same period boundaries as tokens and cost", async () => {
   for (const [period, tokens, reportedFast, ultrafast] of [
     ["week", 600, 150, 0],
@@ -184,7 +235,7 @@ test("model speed totals merge clients and follow the same period boundaries as 
         row("claude", 29, 250, [{ speed: "fast", source: "reported", tokens: 200, messages: 0 }]),
         row("claude", 30, 50, [{ speed: "fast", source: "reported", tokens: 40, messages: 0 }]),
       ],
-      [{ days: 0 }],
+      [],
     );
     const response = await getPublicProfileResponse(
       new Request(`http://tokens.internal/api/users/alice?period=${period}`),

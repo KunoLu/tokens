@@ -1,11 +1,12 @@
 /**
  * Fixed-window limiter for register / login / forgot-password /
- * resend-verification: 10 requests per 60 seconds per client IP.
+ * resend-verification: 10 requests per minute per IP. Public usage has a
+ * separate shared budget of 60 requests per minute per IP.
  *
  * Default store is the in-process map. Docker/self-host does not set Upstash
  * env, so that path is unchanged. Both UPSTASH_REDIS_REST_URL and
  * UPSTASH_REDIS_REST_TOKEN must be set before the same window is enforced in
- * Upstash instead. Keys are prefixed `tokens:auth:${VERCEL_ENV||local}` so
+ * Upstash instead. Keys include the limiter scope and environment so
  * Preview and Production do not share a bucket on one Redis. A Redis error
  * or timeout fails closed and does not fall through to the process map —
  * that would split the budget across isolates.
@@ -23,11 +24,16 @@ import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 
 const WINDOW_MS = 60_000;
-const LIMIT = 10;
+const limits = { auth: 10, "public-usage": 60 } as const;
+type Scope = keyof typeof limits;
 const MAX_BUCKETS = 10_000;
 const UPSTASH_TIMEOUT_MS = 2_000;
 
-const buckets = new Map<string, { count: number; resetAt: number }>();
+type Bucket = { count: number; resetAt: number };
+const memoryBuckets: Record<Scope, Map<string, Bucket>> = {
+  auth: new Map(),
+  "public-usage": new Map(),
+};
 
 function firstHop(header: string | null): string {
   return header?.split(",")[0]?.trim() || "";
@@ -61,32 +67,31 @@ function upstashConfigured(): boolean {
   );
 }
 
-let shared: Ratelimit | undefined;
-let sharedPrefix: string | undefined;
+const shared = new Map<Scope, { prefix: string; limiter: Ratelimit }>();
 
-function upstashLimiter(): Ratelimit {
+function upstashLimiter(scope: Scope): Ratelimit {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   if (!url || !token) {
     throw new Error("Upstash rate limiter is not configured");
   }
-  const prefix = `tokens:auth:${process.env.VERCEL_ENV || "local"}`;
-  // Env is fixed in production. Tests and a module loaded before env is set
-  // must not keep a client whose keys belong to another environment.
-  if (!shared || sharedPrefix !== prefix) {
-    shared = new Ratelimit({
-      redis: new Redis({ url, token }),
-      limiter: Ratelimit.fixedWindow(LIMIT, "60 s"),
-      prefix,
-      timeout: UPSTASH_TIMEOUT_MS,
-      analytics: false,
-    });
-    sharedPrefix = prefix;
-  }
-  return shared;
+  const prefix = `tokens:${scope}:${process.env.VERCEL_ENV || "local"}`;
+  const existing = shared.get(scope);
+  if (existing?.prefix === prefix) return existing.limiter;
+
+  const limiter = new Ratelimit({
+    redis: new Redis({ url, token }),
+    limiter: Ratelimit.fixedWindow(limits[scope], "60 s"),
+    prefix,
+    timeout: UPSTASH_TIMEOUT_MS,
+    analytics: false,
+  });
+  shared.set(scope, { prefix, limiter });
+  return limiter;
 }
 
-function memoryAllowed(key: string): boolean {
+function memoryAllowed(scope: Scope, key: string): boolean {
+  const buckets = memoryBuckets[scope];
   const now = Date.now();
   let bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
@@ -104,13 +109,13 @@ function memoryAllowed(key: string): boolean {
   }
   bucket.count += 1;
 
-  return bucket.count <= LIMIT;
+  return bucket.count <= limits[scope];
 }
 
-async function sharedAllowed(key: string): Promise<boolean> {
+async function sharedAllowed(scope: Scope, key: string): Promise<boolean> {
   try {
-    const result = await upstashLimiter().limit(key);
-    // The library fail-opens on its own timeout. Auth limiting must not.
+    const result = await upstashLimiter(scope).limit(key);
+    // The library opens on timeout by default; keep the configured limit.
     if (result.reason === "timeout") {
       console.error("[rateLimit] Upstash timed out; denying");
       return false;
@@ -125,8 +130,16 @@ async function sharedAllowed(key: string): Promise<boolean> {
   }
 }
 
-export async function authRateLimitAllowed(request: Request): Promise<boolean> {
+async function rateLimitAllowed(scope: Scope, request: Request): Promise<boolean> {
   const key = clientIp(request);
-  if (upstashConfigured()) return sharedAllowed(key);
-  return memoryAllowed(key);
+  if (upstashConfigured()) return sharedAllowed(scope, key);
+  return memoryAllowed(scope, key);
+}
+
+export function authRateLimitAllowed(request: Request): Promise<boolean> {
+  return rateLimitAllowed("auth", request);
+}
+
+export function publicUsageRateLimitAllowed(request: Request): Promise<boolean> {
+  return rateLimitAllowed("public-usage", request);
 }

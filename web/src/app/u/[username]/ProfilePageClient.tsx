@@ -41,6 +41,7 @@ import {
   detectBrowserTimeZone,
   resolveViewerTimeZone,
 } from "@/lib/timezone";
+import type { ProfileViewProps } from "@/components/profile/ProfileView";
 import { useSettings } from "@/lib/useSettings";
 
 type ProfilePeriod = "all" | "week" | "month";
@@ -78,8 +79,8 @@ export interface ProfileData {
   clients: string[];
   models: string[];
   mcpServers?: string[];
-  /** True once any accepted submission carried a backfill provenance tag. */
   hasBackfill?: boolean;
+  archives?: ProfileViewProps["archives"];
   modelUsage?: ModelUsage[];
   contributions: DailyContribution[];
   period?: ProfilePeriod;
@@ -395,6 +396,7 @@ export default function ProfilePageClient({
         mcpServers={data.mcpServers}
         socialLinks={socialLinks}
         hasBackfill={data.hasBackfill}
+        archives={data.archives}
         period={period}
         onPeriodChange={(next) => {
           const path = next === "all" ? `/u/${username}` : `/u/${username}?period=${next}`;
@@ -496,4 +498,3 @@ export default function ProfilePageClient({
     </>
   );
 }
-
