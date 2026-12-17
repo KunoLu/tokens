@@ -214,3 +214,32 @@ describe("authRateLimitAllowed fallback", () => {
     expect(await authRateLimitAllowed(requestFor(ip))).toBe(true);
   });
 });
+
+describe("publicUsageRateLimitAllowed", () => {
+  test("shares 60 requests across public paths, with separate auth and IP budgets", async () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    const { publicUsageRateLimitAllowed } = await import("./rateLimit");
+    const ip = freshIp();
+    const headers = { "x-forwarded-for": ip };
+    for (let i = 0; i < 60; i++) {
+      const part = ["", "/stats", "/daily", "/models"][i % 4];
+      expect(await publicUsageRateLimitAllowed(new Request(
+        "http://localhost/api/v1/users/alice" + part, { headers },
+      ))).toBe(true);
+    }
+    expect(await publicUsageRateLimitAllowed(requestFor(ip))).toBe(false);
+    expect(await authRateLimitAllowed(requestFor(ip))).toBe(true);
+    expect(await publicUsageRateLimitAllowed(requestFor(freshIp()))).toBe(true);
+  });
+
+  test("uses a separate Upstash namespace and denies on timeout", async () => {
+    process.env.UPSTASH_REDIS_REST_URL = "https://example.upstash.io";
+    process.env.UPSTASH_REDIS_REST_TOKEN = "token";
+    process.env.VERCEL_ENV = "preview";
+    const { publicUsageRateLimitAllowed } = await import("./rateLimit");
+    upstash.mode = "timeout";
+    expect(await publicUsageRateLimitAllowed(requestFor(freshIp()))).toBe(false);
+    expect(upstash.prefix).toBe("tokens:public-usage:preview");
+  });
+});

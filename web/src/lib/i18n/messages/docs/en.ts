@@ -67,6 +67,15 @@ const messages = {
     linux: "Linux",
     windows: "Windows",
   },
+  api: {
+    title: "Public API",
+    description: "Replace <username> with a public username on this site. These read-only JSON endpoints support cross-origin requests without an API key. Use period=week (7 days), month (30 days) or all (default). Costs are in USD. Imported history is excluded.",
+    profile: "Profile and usage totals",
+    stats: "Token breakdown and cost",
+    daily: "Daily usage",
+    models: "Usage by model",
+    limits: "Scanned totals may be cached for up to 60 seconds. Private or banned accounts return 404. The limit is 60 requests per IP per minute. On 429, wait for the number of seconds in Retry-After.",
+  },
 };
 
 export default messages;

@@ -67,6 +67,15 @@ const messages = {
     linux: "Linux",
     windows: "Windows",
   },
+  api: {
+    title: "公开 API",
+    description: "将 <username> 换成本站公开账号的用户名。只读接口返回 JSON，支持跨域，无需 API Key。period 可选 week（近 7 天）、month（近 30 天）或 all（默认全部）。费用以美元计，不包含导入的历史数据。",
+    profile: "公开资料和用量汇总",
+    stats: "Token 明细和费用",
+    daily: "每日用量",
+    models: "各模型用量",
+    limits: "扫描用量可能缓存最多 60 秒。私密或封禁账号返回 404。每个 IP 每分钟限 60 次请求。收到 429 时请等待 Retry-After 指定的秒数。",
+  },
 };
 
 export default messages;

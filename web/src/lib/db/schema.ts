@@ -511,8 +511,8 @@ export const archivedWindowTotals = pgTable(
     /** Matches `archivedBreakdown.origin`, so one import owns both. */
     origin: varchar("origin", { length: 64 }).notNull(),
 
-    /** Inclusive start, exclusive end. A label for the reader, not a
-     *  distribution. */
+    /** Inclusive start when verified in totals, otherwise a display label.
+     * The end is exclusive. Neither value describes a distribution. */
     windowStart: date("window_start").notNull(),
     windowEnd: date("window_end").notNull(),
 
@@ -521,7 +521,7 @@ export const archivedWindowTotals = pgTable(
      *  day resolution, and repeating them here would make double counting
      *  expressible. */
     totals: jsonb("totals")
-      .$type<Record<string, Record<string, { cacheRead: number; cacheWrite: number }>>>()
+      .$type<Record<string, Record<string, { cacheRead: number; cacheWrite: number; windowStartVerified?: true }>>>()
       .notNull(),
 
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

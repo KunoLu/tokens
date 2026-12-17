@@ -2,8 +2,13 @@ import { NextResponse } from "next/server";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
+import {
+  archiveCacheDayClients, archiveClientsOverlap, archiveCoverageClients,
+  archiveWindowClients, archiveWindowCoversDate, archiveWindowLowerBound,
+} from "@/lib/archiveCoverage";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
+import { revalidateTag } from "next/cache";
 
 /**
  * Ingest usage that predates the CLI install, reconstructed from a provider's
@@ -34,8 +39,8 @@ const DateSchema = z
     );
   }, "date must be a real calendar date");
 
-const NonNegativeInt = z.number().finite().int().min(0);
-const NonNegativeNum = z.number().finite().min(0);
+const NonNegativeInt = z.number().finite().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const NonNegativeNum = z.number().finite().min(0).max(9999999999.9999);
 
 const ModelSchema = z.object({
   tokens: NonNegativeInt,
@@ -67,8 +72,8 @@ const DaySchema = z.object({
   input: NonNegativeInt,
   output: NonNegativeInt,
   clients: z.record(z.string().min(1).max(64), ClientSchema).refine(
-    (clients) => Object.keys(clients).length <= MAX_CLIENTS,
-    `at most ${MAX_CLIENTS} clients per day`,
+    (clients) => Object.keys(clients).length > 0 && Object.keys(clients).length <= MAX_CLIENTS,
+    `between 1 and ${MAX_CLIENTS} clients per day`,
   ),
 });
 
@@ -106,6 +111,7 @@ const BodySchema = z.object({
    * arrive per day, and accepting them again here would make double counting
    * expressible.
    */
+  windowStart: DateSchema.optional(),
   windowTotals: z
     .record(
       z.string().min(1).max(64),
@@ -143,7 +149,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { origin, scannedFrom, days, windowTotals } = parsed.data;
+  const { origin, scannedFrom, days, windowStart, windowTotals } = parsed.data;
 
   const overlapping = days.filter((day) => day.date >= scannedFrom);
   if (overlapping.length > 0) {
@@ -183,12 +189,81 @@ export async function POST(request: Request) {
 
   const earliest = days.reduce((a, b) => (a.date < b.date ? a : b)).date;
   const latest = days.reduce((a, b) => (a.date > b.date ? a : b)).date;
+  if (windowStart !== undefined && (!windowTotals || windowStart > earliest)) {
+    return NextResponse.json(
+      { error: "windowStart requires windowTotals and must be on or before the first archived day" },
+      { status: 400 },
+    );
+  }
+  const storedStart = windowStart ?? earliest;
+  // Keep provenance in the existing JSON. Older readers can still read
+  // cacheRead and cacheWrite, and older payloads cannot set this marker.
+  const totals = windowStart && windowTotals
+    ? Object.fromEntries(Object.entries(windowTotals).map(([client, models]) => [
+        client, Object.fromEntries(Object.entries(models).map(([model, cache]) => [
+          model, { ...cache, windowStartVerified: true as const },
+        ])),
+      ]))
+    : windowTotals;
+
 
   // Replace rather than accumulate. An import describes a fixed historical
   // window, so running it twice must leave the same rows behind — adding to
   // them would double the history, which is the failure this whole separation
   // exists to avoid.
-  await db.transaction(async (tx) => {
+  const conflict = await db.transaction(async (tx) => {
+    // Serialize replacements from different devices. A local cutoff cannot
+    // account for other machines or another export of the same client's days.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('archive'), hashtext(${session.id}))`);
+    const coverage = days.map(({ date, clients, tokens, cost }) => ({ date, clients, tokens, cost }));
+    const [overlap] = await tx.execute<{ date: string | null }>(sql`
+      WITH incoming AS (
+        SELECT i.date, ${archiveCoverageClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS clients,
+          ${archiveCacheDayClients(sql`i.clients`, sql`i.tokens > 0 OR i.cost > 0`)} AS cache_clients
+        FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb)
+          AS i(date date, clients jsonb, tokens bigint, cost numeric)
+      ), incoming_window AS (
+        SELECT ${JSON.stringify(totals ?? {})}::jsonb AS totals
+      ), existing AS (
+        SELECT d.date, ${archiveCoverageClients(sql`d.source_breakdown`, sql`d.tokens > 0 OR d.cost > 0`, { scan: true })} AS clients
+        FROM daily_breakdown d JOIN submissions s ON d.submission_id = s.id
+        JOIN incoming i ON i.date = d.date
+        WHERE s.user_id = ${session.id}
+        UNION ALL
+        SELECT a.date, ${archiveCoverageClients(sql`a.source_breakdown`, sql`a.tokens > 0 OR a.cost > 0`)} AS clients
+        FROM archived_breakdown a JOIN incoming i ON i.date = a.date
+        WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
+      )
+      SELECT conflicting.date::text AS date FROM (
+        SELECT i.date FROM incoming i JOIN existing e USING (date)
+        WHERE ${archiveClientsOverlap(sql`i.clients`, sql`e.clients`)}
+        UNION ALL
+        SELECT i.date FROM incoming i JOIN archived_window_totals w
+          ON w.user_id = ${session.id} AND w.origin <> ${origin}
+        WHERE ${archiveWindowCoversDate(sql`i.date`, sql`w.window_start`, sql`w.window_end`, sql`w.totals`)}
+          AND ${archiveClientsOverlap(sql`i.cache_clients`, archiveWindowClients(sql`w.totals`))}
+        UNION ALL
+        SELECT a.date FROM archived_breakdown a
+        CROSS JOIN incoming_window w
+        WHERE a.user_id = ${session.id} AND a.origin <> ${origin}
+          AND ${archiveWindowCoversDate(sql`a.date`, sql`${storedStart}::date`, sql`${scannedFrom}::date`, sql`w.totals`)}
+          AND ${archiveClientsOverlap(
+            archiveCacheDayClients(sql`a.source_breakdown`, sql`a.tokens > 0 OR a.cost > 0`),
+            archiveWindowClients(sql`w.totals`),
+          )}
+        UNION ALL
+        SELECT NULL::date FROM archived_window_totals w CROSS JOIN incoming_window i
+        WHERE w.user_id = ${session.id} AND w.origin <> ${origin}
+          AND w.window_end > coalesce(${windowStart ?? null}::date, '-infinity'::date)
+          AND ${scannedFrom}::date > coalesce(
+            ${archiveWindowLowerBound(sql`w.window_start`, sql`w.totals`)}, '-infinity'::date
+          )
+          AND ${archiveClientsOverlap(archiveWindowClients(sql`i.totals`), archiveWindowClients(sql`w.totals`))}
+      ) conflicting
+      ORDER BY conflicting.date
+      LIMIT 1`);
+    if (overlap) return overlap;
+
     for (let i = 0; i < rows.length; i += 500) {
       await tx
         .insert(archivedBreakdown)
@@ -214,15 +289,15 @@ export async function POST(request: Request) {
     // resolution — a table with no date column cannot be made to claim one.
     // Replaced wholesale for the same reason the days are: an import describes
     // a fixed window, so running it twice must not accumulate.
-    if (windowTotals) {
+    if (totals) {
       await tx
         .insert(archivedWindowTotals)
         .values({
           userId: session.id,
           origin,
-          windowStart: earliest,
+          windowStart: storedStart,
           windowEnd: scannedFrom,
-          totals: windowTotals,
+          totals,
         })
         .onConflictDoUpdate({
           target: [archivedWindowTotals.userId, archivedWindowTotals.origin],
@@ -259,9 +334,22 @@ export async function POST(request: Request) {
         ),
       ),
     );
-  });
+  }, { isolationLevel: "read committed" });
 
-  revalidateUsernamePaths(normalizeUsernameCacheKey(session.username));
+  if (conflict) {
+    return NextResponse.json({
+      error: "Overlapping usage",
+      detail: conflict.date
+        ? `Existing scans or another archive already cover ${conflict.date}. No data was replaced.`
+        : "Another archive has an overlapping cache window. No data was replaced.",
+    }, { status: 409 });
+  }
+  try {
+    revalidateTag(`user:${normalizeUsernameCacheKey(session.username)}`, { expire: 0 });
+    revalidateUsernamePaths(session.username);
+  } catch (error) {
+    console.error("Archive cache invalidation failed:", error);
+  }
 
   return NextResponse.json({
     success: true,

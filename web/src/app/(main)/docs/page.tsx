@@ -320,6 +320,20 @@ export default async function DocsPage() {
         </Section>
 
         <Section
+          id="public-api"
+          title={t("docs.api.title")}
+          description={t("docs.api.description")}
+        >
+          <CommandBlock wrap commands={[
+            { command: `curl '${siteUrl}/api/v1/users/<username>'`, noteKey: "docs.api.profile" },
+            { command: `curl '${siteUrl}/api/v1/users/<username>/stats?period=week'`, noteKey: "docs.api.stats" },
+            { command: `curl '${siteUrl}/api/v1/users/<username>/daily?period=month'`, noteKey: "docs.api.daily" },
+            { command: `curl '${siteUrl}/api/v1/users/<username>/models'`, noteKey: "docs.api.models" },
+          ]} />
+          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{t("docs.api.limits")}</p>
+        </Section>
+
+        <Section
           id="private"
           title={t("docs.privateTitle")}
           description={t("docs.privateDesc")}

@@ -67,6 +67,15 @@ const messages = {
     linux: "Linux",
     windows: "Windows",
   },
+  api: {
+    title: "公開 API",
+    description: "<username> をこのサイトの公開ユーザー名に置き換えてください。読み取り専用の JSON API はクロスオリジンに対応し、API キーは不要です。period は week（過去 7 日）、month（過去 30 日）、all（既定の全期間）から選べます。費用は米ドルで、インポートした履歴は含みません。",
+    profile: "プロフィールと合計使用量",
+    stats: "トークンの内訳と費用",
+    daily: "日別の使用量",
+    models: "モデル別の使用量",
+    limits: "スキャンの集計結果は最大 60 秒間キャッシュされます。非公開または禁止されたアカウントは 404 を返します。上限は IP ごとに毎分 60 リクエストです。429 の場合は Retry-After の秒数だけ待ってください。",
+  },
 };
 
 export default messages;

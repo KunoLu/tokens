@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { canonicalUrl } from "@/lib/canonicalUrl";
 import { unstable_cache } from "next/cache";
-import { db, users, submissions, dailyBreakdown, archivedBreakdown } from "@/lib/db";
+import { db, users, submissions, dailyBreakdown } from "@/lib/db";
+import { normalizeClientId } from "@/lib/clientAliases";
+import { loadArchivedProfileUsage } from "@/lib/archivedProfileUsage";
 import { eq, desc, sql, and, gte, lte } from "drizzle-orm";
 import {
   AmbiguousUsernameError,
@@ -19,11 +21,6 @@ import {
   dateStringInTimeZone,
   normalizeIanaTimeZone,
 } from "@/lib/timezone";
-
-const LEGACY_CLIENT_ALIASES: Record<string, string> = { kilocode: "kilo" };
-function normalizeClientId(id: string): string {
-  return LEGACY_CLIENT_ALIASES[id] ?? id;
-}
 
 const PROFILE_PERIODS = ["all", "week", "month"] as const;
 type ProfilePeriod = (typeof PROFILE_PERIODS)[number];
@@ -100,6 +97,7 @@ export interface PublicProfileRouteParams {
 export async function getPublicProfileResponse(
   request: Request,
   { params }: PublicProfileRouteParams,
+  scope: "chart" | "period" = "chart",
 ) {
   try {
     const { username } = await params;
@@ -184,7 +182,7 @@ export async function getPublicProfileResponse(
       latestSubmissionResult,
       rankResult,
       dailyData,
-      archivedResult,
+      archives,
     ] = await Promise.all([
         db
           .select({
@@ -253,19 +251,11 @@ export async function getPublicProfileResponse(
           .where(dailyBreakdownFilter)
           .orderBy(dailyBreakdown.date),
 
-        // Presence check only. Reconstructed usage never joins the totals or
-        // the graph above — it is a separate table precisely so it cannot —
-        // but the profile still has to disclose that some history was
-        // imported rather than scanned.
-        db
-          .select({ days: sql<number>`COUNT(*)` })
-          .from(archivedBreakdown)
-          .where(eq(archivedBreakdown.userId, user.id)),
+        period === "all" && scope === "chart" ? loadArchivedProfileUsage(user.id) : [],
       ]);
 
     const [stats] = statsResult;
     const [latestSubmission] = latestSubmissionResult;
-    const archivedDayCount = Number(archivedResult[0]?.days ?? 0);
     const rank = (rankResult as unknown as { rank: number }[])[0]?.rank || null;
 
     // Nested model shape, including optional known-speed metadata.
@@ -478,7 +468,7 @@ export async function getPublicProfileResponse(
 
     // Calculate max cost for intensity
     const contributions = Array.from(aggregatedDaily.values());
-    const scopedContributions = contributions.filter(
+    const scopedContributions = scope === "period" ? contributions : contributions.filter(
       ({ date }) => date >= chartRange.start && date <= chartRange.end,
     );
     const maxCost = Math.max(...contributions.map((c) => c.cost), 0);
@@ -662,11 +652,8 @@ export async function getPublicProfileResponse(
         ? periodModels
         : latestSubmission?.modelsUsed || [],
       mcpServers: latestSubmission?.mcpServers || [],
-      // Drives the "Includes imported history" badge. Read from the archive
-      // table rather than a flag on the submission: presence of a
-      // reconstructed row is the fact being disclosed, and it stays accurate
-      // if those rows are ever removed. Ranking never sees them either way.
-      hasBackfill: archivedDayCount > 0,
+      hasBackfill: archives.length > 0,
+      archives,
       modelUsage,
       contributions: graphContributions,
     }, visibilityHeaders);
@@ -695,6 +682,7 @@ export async function loadPublicProfileForPage(
   username: string,
   period: PublicProfilePeriod,
   locale: string = "en",
+  scope: "chart" | "period" = "chart",
 ): Promise<PublicProfilePageResult> {
   const load = unstable_cache(
     async (): Promise<PublicProfilePageResult> => {
@@ -704,6 +692,7 @@ export async function loadPublicProfileForPage(
           `http://tokens.internal/api/users/${encodeURIComponent(username)}${query}`,
         ),
         { params: Promise.resolve({ username }) },
+        scope,
       );
 
       if (response.status === 308) {
@@ -733,7 +722,7 @@ export async function loadPublicProfileForPage(
 
       return { data: await response.json(), kind: "data" };
     },
-    ["public-profile-page", username, period, locale],
+    ["public-profile-page", username, period, locale, scope],
     {
       revalidate: 60,
       tags: [`user:${normalizeUsernameCacheKey(username)}`],

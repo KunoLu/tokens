@@ -2,6 +2,7 @@
  * Client-level merge helpers for submission API
  */
 
+import { normalizeClientId } from "../clientAliases";
 import { mergeSpeedUsage, type SpeedUsage } from "../speedUsage";
 
 export interface ModelBreakdownData {
@@ -200,15 +201,13 @@ export function addModelBreakdown(
  * fold it into "kilo" so merges treat both as the SAME client instead of
  * summing them as disjoint clients.
  */
-const LEGACY_CLIENT_ALIASES: Record<string, string> = { kilocode: "kilo" };
-
 export function normalizeClientBreakdownAliases(
   breakdown: Record<string, ClientBreakdownData>
 ): Record<string, ClientBreakdownData> {
   const normalized: Record<string, ClientBreakdownData> = {};
 
   for (const [rawClientName, data] of Object.entries(breakdown)) {
-    const clientName = LEGACY_CLIENT_ALIASES[rawClientName] ?? rawClientName;
+    const clientName = normalizeClientId(rawClientName);
     const existing = normalized[clientName];
 
     if (!existing) {

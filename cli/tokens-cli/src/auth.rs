@@ -258,7 +258,7 @@ fn should_auto_open_browser() -> bool {
 /// can retitle the window, clear the screen, or paint a convincing fake prompt.
 /// Drop control characters and bound the length — a legitimate server message
 /// needs neither.
-fn sanitize_server_text(text: &str) -> String {
+pub(crate) fn sanitize_server_text(text: &str) -> String {
     const MAX: usize = 300;
     let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
     if cleaned.chars().count() > MAX {
