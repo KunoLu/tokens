@@ -7,6 +7,27 @@ Tags such as `v27.x` belong to upstream `missuo/tokens` and are not releases of 
 
 ## [Unreleased]
 
+Target version: **1.1.1**.
+
+### Added
+
+- Discover Cindy-managed local Claude Code, Codex CLI and Pi sessions and Orca-isolated Antigravity CLI databases. Add local Mizar, Freehand and Mistral Vibe parsers. The Web catalog accepts 63 clients and the fork CLI scans 61. (#42)
+- Attribute Codex Magpie routes to the served model and pricing tier using the local ledger. The Web profile shows the requested route. Response IDs stay on the device. (#43)
+- Import historical usage as a separate profile archive and read public scanned usage via `/api/v1/users/<username>` and its `stats`, `daily` and `models` sections. The read API allows cross-origin requests without a key, limits each IP to 60 requests per minute and returns 404 for private or banned profiles. (#44)
+
+### Changed
+
+- Prepare fork manifests at `1.1.1` and installation-script references at `v1.1.1`. Keep cache format 9 and refresh existing Codex (22 → 24) and TRAE CLI (26 → 28) parser results for route attribution. No new SQL migration.
+
+### Fixed
+
+- Deduplicate copied Codex cumulative usage across rewritten providers and reuse cached Antigravity desktop database scans. (#42)
+- Reject conflicting archive uploads with overlapping coverage. The all-time profile omits archival usage already covered by scans. Archives are excluded from rankings and the public usage API. (#44)
+
+### Removed
+
+- Retire the Vercel Hobby deployment guides, both README sections and related links. Production Vercel Cron continues to use GET, and the self-hosted Cron instructions continue to use POST.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

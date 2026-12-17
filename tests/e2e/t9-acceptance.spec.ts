@@ -20,6 +20,7 @@ test("未登录导航 Sign in 是带回跳的登录链接", async ({ page }) => 
 test("Docs 页安装入口指向本站", async ({ page }) => {
   const response = await page.goto("/docs");
   expect(response?.status()).toBe(200);
+  const origin = new URL(page.url()).origin;
   const html = await page.content();
   expect(html).not.toContain("tokens.ci");
   await expect(page.getByText(/raw\.githubusercontent\.com\/KunoLu\/tokens\/(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})\/pre-install-tokens\.sh/).first()).toBeVisible();
@@ -33,7 +34,7 @@ test("Docs 页安装入口指向本站", async ({ page }) => {
   expect(piPos).toBeLessThan(loginPos);
   expect(html).not.toContain("brew services");
   expect(html).toContain("docs/deploy/tokens-cli-usage.md");
-  expect(html).toContain("site's origin (http://localhost:3000)");
+  expect(html).toContain(`site's origin (${origin})`);
   await page.getByRole("tab", { name: /windows/i }).click();
   await expect(page.getByText(/pre-install-tokens\.ps1/).first()).toBeVisible();
   expect(await page.content()).not.toContain("bunx tokens-cli");
@@ -41,11 +42,11 @@ test("Docs 页安装入口指向本站", async ({ page }) => {
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens login" })).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens submit" })).toBeVisible();
-  await expect(windowsPanel.getByRole("code").filter({ hasText: "localhost:3000/register-tokens-submit-task.ps1" })).toBeVisible();
+  await expect(windowsPanel.getByRole("code").filter({ hasText: `${origin}/register-tokens-submit-task.ps1` })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await page.getByRole("tab", { name: /linux/i }).click();
-  await expect(page.getByRole("tabpanel").getByRole("code").filter({ hasText: "localhost:3000/enable-tokens-service.sh" })).toBeVisible();
+  await expect(page.getByRole("tabpanel").getByRole("code").filter({ hasText: `${origin}/enable-tokens-service.sh` })).toBeVisible();
   await expect(page.getByText("Register on this site and stay signed in before you run tokens login.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Private mode" })).toBeVisible();
   await expect(page.getByRole("code").filter({ hasText: "tokens login --private" })).toBeVisible();
@@ -135,5 +136,23 @@ test("banned profile still renders and login is 403", async ({ page }) => {
     await expect(page.getByText("Banned", { exact: true })).toBeVisible();
   } finally {
     await deleteFixtureUsers([user.username]);
+  }
+});
+
+test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page }) => {
+  for (const [path, explanation] of [
+    ["/docs", /accepts 63 client types.*scans 61 of them/i],
+    ["/zh-CN/docs", /接受 63 个客户端.*扫描其中 61 个/],
+    ["/ja/docs", /63 種類のクライアント.*そのうち 61 種類をスキャン/],
+  ]) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    const clients = page.locator("#clients");
+    await expect(clients.getByText(explanation)).toBeVisible();
+    await expect(clients.getByText(/Orca.*Paseo.*Cindy/)).toBeVisible();
+    for (const name of ["Orca", "Paseo", "Cindy", "Mizar", "Freehand", "Mistral Vibe"]) {
+      await expect(clients.getByText(name, { exact: true })).toBeVisible();
+    }
+    await expect(clients.getByRole("listitem")).toHaveCount(66);
   }
 });

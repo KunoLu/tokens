@@ -50,7 +50,7 @@ Authorization: Bearer $CRON_SECRET
   when any failed — the scheduler retries on non-2xx. All three are
   idempotent sweeps, so retries are safe.
 - `GET` runs the same handler. Self-host cron still POSTs. Vercel Cron uses
-  GET; see [Vercel deploy](../../../deploy/vercel/README.en.md).
+  GET.
 
 ## Rate limiting
 

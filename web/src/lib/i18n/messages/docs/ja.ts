@@ -42,8 +42,8 @@ const messages = {
   timezoneSettingsLink: "設定のタイムゾーン",
   timezoneRuleAfter: "で具体的なゾーンを選んでいればそれを、選んでいなければブラウザが検出したゾーンを使います。自分のプロフィールでも他人のプロフィールでも同じで、ページの持ち主のタイムゾーンは使いません。UTC の人には変化がありません。",
   clientsTitle: "対応クライアント",
-  clientsDesc: "CLI はマシンに入っているものをそのままスキャンします。クライアントごとの設定は不要です。",
-  clientsDetected: "これら {n} 個すべてが自動検出されます。インストールされていてセッションを書いていれば、計上されます。",
+  clientsDesc: "CLI はローカルのセッションデータをスキャンします。",
+  clientsDetected: "サイトでは {web} 種類のクライアントを受け付け、このフォークの CLI はそのうち {cli} 種類をスキャンします。Orca、Paseo、Cindy は検出元として表示され、セッションはそれぞれのクライアントに計上されます。",
   paseoUsage: "Paseo の使用量は Claude Code や Codex CLI など、実際に使っている対応プロバイダーの方に計上されます。Tokens は Paseo のプロバイダー設定にある Claude / Codex データディレクトリの絶対パス上書きも検出します。これらのセッションを送信するには、Paseo デーモンのホスト上で Tokens を実行してください。",
   cindyUsage: "Cindy の利用量は、Claude Code、Codex CLI、Pi などの対応プロバイダーに計上されます。Cindy のデータディレクトリを自動検出します（リモート SSH・サードパーティプラグインは対象外）。Cindy が動く端末で Tokens を実行してください。",
   note: {

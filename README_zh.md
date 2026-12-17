@@ -79,7 +79,7 @@ TOKENS_API_URL=https://<你的域名> tokens login --private   # 可选：隐藏
 每条命令都要带 `TOKENS_API_URL`（或在当前 shell 里 export 一次）——CLI 默认指向上游站，凭据也不记自己属于哪个站。仓库根目录还提供 `pre-install-tokens.sh` / `pre-install-tokens.ps1` 一键预安装脚本：装 CLI、清旧凭据、把默认指向固定到你的站。可直接从本仓库的 GitHub 公开地址远程执行（钉住审过的 tag 或 commit，不跟随分支漂移）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<你的域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<你的域名>
 ```
 
 预装完成后，`enable-tokens-service.sh`（Linux）与 `register-tokens-submit-task.ps1`（Windows）可配置常驻自动提交——由你部署的站点提供下载，docs 页有现成命令，详见手册。
@@ -122,15 +122,9 @@ npm i -g tokens-cli@latest
 - **生产 Docker 资产**——[docs/deploy/docker/prod/](./docs/deploy/docker/prod/)（多阶段 Dockerfile、compose、操作手册；`docker compose up -d --build` 即部署/发版）
 - **本地开发栈**——[docs/deploy/docker/dev/](./docs/deploy/docker/dev/)（OrbStack/Docker Compose 参考副本）
 
-## Vercel（Hobby）
-
-与 Docker 栈分开。项目名 `kunolu-tokens`，买域名之前用免费地址
-`https://kunolu-tokens.vercel.app`。见
-[docs/deploy/vercel/README.md](./docs/deploy/vercel/README.md)。
-
 ## 支持的客户端
 
-站点目录共支持 60 个客户端（本仓 CLI 直接扫描 58 个，并注册 `artex` 与 `factory-cloud` 以兼容上游 CLI 提交），装过并写过会话就会被统计。文档页的列表由该目录生成。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
+站点目录接受 63 个客户端，本仓 CLI 扫描其中 61 个。站点也接受上游 CLI 提交的 `artex` 和 `factory-cloud` 用量。文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
 
 <details>
 <summary>各客户端的数据存放位置</summary>
@@ -170,6 +164,9 @@ npm i -g tokens-cli@latest
 | [Hermes](https://github.com/NousResearch/hermes-agent) | `$HERMES_HOME/state.db` |
 | [Synthetic](https://synthetic.new/) | 经 `hf:` 模型前缀或 `synthetic` provider 重新归因 |
 | [Fx](https://github.com/vercel-labs/fx) | `~/.fx/sessions/<sessionId>/usage-v2.json`（按会话聚合） |
+| Mizar | `~/.mizar/sessions/`（可用 `MIZAR_SESSIONS_DIR` 或 `MIZAR_HOME` 覆盖） |
+| Freehand | `~/.freehand/sessions/` 和 `~/.freehand/trace/`（可用 `FREEHAND_HOME` 覆盖） |
+| Mistral Vibe | `~/.vibe/logs/session/unified/`（可用 `VIBE_HOME` 覆盖） |
 
 </details>
 
@@ -196,6 +193,14 @@ Tokens 不读取 Amp 凭据；本机 `amp` CLI 使用自己的登录状态。`<T
 
 Amp 导出仅包含主代理请求，不含子代理（`Task`）请求，也不含生成标题等系统模型请求。上游一次抽样中，同步的 token 总量比 `amp usage` 约少 15%，这不是固定差值。首次同步还可能漏掉不在 `threads list` 中的旧线程：`threads search` 只返回最近活跃的 100 条。
 增量同步也受此窗口影响：如果只有代理回复、列表时间未变，且该线程已经不在最近 100 条中，就可能漏刷。可用 `--force` 重新导出列表中能找到的线程，但它无法找回未被发现的线程。
+
+### Cindy 会话和 Codex 路由
+
+请在 Cindy 所在机器运行 Tokens，以发现其本地 Claude Code、Codex CLI 和 Pi 会话。如果通过 Magpie 使用 Codex，Tokens 可依据本地 `~/.config/magpie/usage.jsonl` 将路由请求归到实际模型和定价档位。响应 ID 留在本机。
+
+### 导入历史用量
+
+用 `tokens import claude-stats-cache --dry-run` 预览符合条件的历史用量，再决定是否上传。归档在个人主页的全部时间视图单列，排行榜和公开用量 API 均不计入归档。上传命令和截止日期规则见 [CLI 手册](./docs/deploy/tokens-cli-usage.md#导入历史用量)。
 
 ## 仓库结构
 

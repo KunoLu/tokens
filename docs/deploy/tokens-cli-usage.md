@@ -96,6 +96,20 @@ TOKENS_API_URL=https://<线上域名> tokens submit
 
 ---
 
+### 导入历史用量
+
+在原 Claude Code 数据所在机器上，先预览本地 `stats-cache.json`，再上传。Tokens 会根据仍可扫描的会话自动确定截止日期。
+
+```bash
+tokens import claude-stats-cache --dry-run
+export TOKENS_API_URL=https://tokens.camp
+tokens import claude-stats-cache --upload
+```
+
+自托管时，把 `TOKENS_API_URL` 设置为实际站点地址，上传前先登录该站点。上传会替换同来源的归档。导入 ccusage 或 clawdboard 导出时，可用 `--scanned-from YYYY-MM-DD` 指定已核实的扫描起始日期；Claude stats-cache 自动确定截止日期。与其他归档发生冲突的重叠上传会返回 HTTP 409。个人主页在全部时间视图单列归档，并剔除已由扫描覆盖的部分。排行榜和公开用量 API 使用扫描用量。
+
+站点提供免 Key、跨域可读的公开用量 API。将 `username` 设为用户在本站的个人主页用户名，例如请求 `"${TOKENS_API_URL%/}/api/v1/users/${username}/stats"`。同一用户端点还提供 `daily` 和 `models`。私密或封禁账号返回 HTTP 404；每个 IP 每分钟最多读取 60 次。
+
 ## 3. 预安装脚本说明（pre-install-tokens）
 
 仓库根目录的 `pre-install-tokens.sh`（macOS / Linux）和 `pre-install-tokens.ps1`（Windows）把第 2 章的前置步骤自动化，降低用户理解和操作成本。它们与 `install.sh` 同级；站点 build 时会被复制到 `public/`，即用户也可以从 `https://<线上域名>/pre-install-tokens.sh` 直接下载。
@@ -114,10 +128,10 @@ TOKENS_API_URL=https://<线上域名> tokens submit
 
 ```bash
 # macOS / Linux（钉住 commit，不跟随分支漂移）
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<线上域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<线上域名>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.ps1) } -Site https://<线上域名>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.ps1) } -Site https://<线上域名>"
 ```
 
 脚本 URL 指向不可变 ref（tag 或钉版 commit，永不跟随分支）。发版时 `scripts/set-version.sh <version>` 会先把 `web/src/lib/scriptsRef.ts` 的 `PINNED_SCRIPTS_REF` 推进为即将创建的 `v<version>`，并同步替换本手册与 README 的旧 ref——顺序固定为 set-version → commit → tag → deploy。不做 tag 扫描：历史 tag（v27.0.0/v27.0.1）不含 pre-install 脚本，扫到就是 404。部署侧紧急覆盖可用 `TOKENS_SCRIPTS_REF` env（只接受 `vX.Y.Z[-prerelease]` 或 40 位 SHA，非法值回退钉版）。脚本也会被站点 build 复制到 `https://<线上域名>/pre-install-tokens.sh` 作为备选下载路径。

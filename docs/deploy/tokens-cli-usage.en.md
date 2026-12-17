@@ -99,6 +99,32 @@ TOKENS_API_URL=https://<production-domain> tokens submit
 
 ---
 
+### Import historical usage
+
+On the computer with the original Claude Code data, preview the local
+`stats-cache.json` before uploading. Tokens automatically determines the cutoff
+from the surviving sessions.
+
+```bash
+tokens import claude-stats-cache --dry-run
+export TOKENS_API_URL=https://tokens.camp
+tokens import claude-stats-cache --upload
+```
+
+Set `TOKENS_API_URL` to your own site's origin if self-hosted. Sign in to the
+same site before uploading. Uploading replaces the archive from that source.
+For ccusage or clawdboard exports, `--scanned-from YYYY-MM-DD` can specify a
+verified start date for scanned usage. Claude stats-cache uses its automatic
+cutoff. Overlapping uploads that conflict with another archive return HTTP 409.
+The all-time profile shows archival usage separately and omits portions now
+covered by scans. Rankings and the public usage API use scanned usage.
+
+For public scanned usage, the site exposes a keyless, cross-origin read API.
+For example, set `username` to the user's profile name on that site and request
+`"${TOKENS_API_URL%/}/api/v1/users/${username}/stats"`. The user endpoint also has
+`daily` and `models` sections. Private or banned profiles return HTTP 404.
+The read limit is 60 requests per minute per IP.
+
 ## 3. Pre-install scripts
 
 `pre-install-tokens.sh` (macOS / Linux) and `pre-install-tokens.ps1` (Windows) at the repo root automate the setup in section 2. They sit next to `install.sh`. The site build copies them into `public/`, so users can also download `https://<production-domain>/pre-install-tokens.sh`.
@@ -117,10 +143,10 @@ Preview first: `--dry-run` (sh) or `-DryRun` (ps1) prints the install, logout, a
 
 ```bash
 # macOS / Linux (pinned ref, not a moving branch)
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<production-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<production-domain>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.ps1) } -Site https://<production-domain>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.ps1) } -Site https://<production-domain>"
 ```
 
 The script URL points at an immutable ref (a tag or a pinned commit, never a branch). At release, `scripts/set-version.sh <version>` advances `PINNED_SCRIPTS_REF` in `web/src/lib/scriptsRef.ts` to the `v<version>` about to be created, and replaces the old ref in this manual and the READMEs. The order is fixed: set-version, commit, tag, deploy. It does not scan tags. Historical tags (`v27.0.0` / `v27.0.1`) do not contain the pre-install scripts, so a scan would 404. An emergency override is the `TOKENS_SCRIPTS_REF` env var. It accepts only `vX.Y.Z[-prerelease]` or a 40-character SHA; an invalid value falls back to the pin. The site build also copies the script to `https://<production-domain>/pre-install-tokens.sh` as an alternate download.

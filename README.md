@@ -103,7 +103,7 @@ clear old credentials, and pin it to your site — runnable straight from the
 repo's public GitHub (pinned to a reviewed tag or commit, never a moving branch):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.0/pre-install-tokens.sh | bash -s -- https://<your-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<your-domain>
 ```
 
 After onboarding, `enable-tokens-service.sh` (Linux) and
@@ -159,17 +159,11 @@ Production is a Node server plus a Postgres database, both yours:
 - **Local dev stack** — [docs/deploy/docker/dev/](./docs/deploy/docker/dev/)
   (OrbStack/Docker Compose reference copy)
 
-## Vercel (Hobby)
-
-Separate from the Docker stack. Project `kunolu-tokens`, free
-`https://kunolu-tokens.vercel.app` until a domain is purchased. See
-[docs/deploy/vercel/README.en.md](./docs/deploy/vercel/README.en.md).
-
 ## Supported clients
-60 clients in the site catalog (58 scanned directly by this fork's CLI, plus
-`artex` and `factory-cloud` registered for upstream CLI compatibility) are
-accepted automatically — if one is installed and has written sessions, it is
-counted. The docs page renders the live list from that catalog. Parser and
+The site catalog accepts 63 client types. This fork's CLI scans 61 of them.
+The site also accepts `artex` and `factory-cloud` submissions for upstream CLI compatibility.
+The docs page lists Orca, Paseo, and Cindy as discovery platforms. Their sessions
+count toward the underlying clients. Parser and
 pricing fixes are taken from upstream; this fork does not republish them as
 `27.x`.
 
@@ -211,6 +205,9 @@ pricing fixes are taken from upstream; this fork does not republish them as
 | [Hermes](https://github.com/NousResearch/hermes-agent) | `$HERMES_HOME/state.db` |
 | [Synthetic](https://synthetic.new/) | Re-attributed via `hf:` model prefix or `synthetic` provider |
 | [Fx](https://github.com/vercel-labs/fx) | `~/.fx/sessions/<sessionId>/usage-v2.json` (per-session aggregates) |
+| Mizar | `~/.mizar/sessions/` (override with `MIZAR_SESSIONS_DIR` or `MIZAR_HOME`) |
+| Freehand | `~/.freehand/sessions/` and `~/.freehand/trace/` (override with `FREEHAND_HOME`) |
+| Mistral Vibe | `~/.vibe/logs/session/unified/` (override with `VIBE_HOME`) |
 
 </details>
 
@@ -284,6 +281,21 @@ guaranteed. A first sync can also miss older threads absent from `threads list`:
 Between syncs, an agent-only update can also fall outside that window while
 the listed update time stays unchanged. Use `--force` to refresh listed
 threads in this case; it cannot recover undiscovered threads.
+
+### Cindy sessions and Codex routes
+
+Run Tokens on the machine that hosts Cindy to discover local Claude Code, Codex CLI,
+and Pi sessions. If you run Codex through Magpie, Tokens can use the local
+`~/.config/magpie/usage.jsonl` ledger to attribute routed requests to the served
+model and pricing tier. Response IDs stay on your machine.
+
+### Import historical usage
+
+Use `tokens import claude-stats-cache --dry-run` to preview eligible archived
+usage before uploading. The archive appears separately on the all-time profile
+and is excluded from rankings and the public usage API. See the
+[CLI guide](./docs/deploy/tokens-cli-usage.en.md#import-historical-usage) for upload
+commands and cutoff rules.
 
 ## Repository layout
 
