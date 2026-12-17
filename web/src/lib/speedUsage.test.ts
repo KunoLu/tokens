@@ -587,6 +587,96 @@ describe("model route metadata", () => {
     });
   }
 
+  test("a single new message must fit one old row with its historical messages", () => {
+    const row = (key: string, input: number, output: number, messages: number, routes?: string[]) =>
+      contrib("codex", key, 0, 0, messages, {
+        tokens: splitUsage({ input, output }), cost: key === "gpt-5" ? 0.00024 : 0, routes,
+      });
+    const merge = (previous: Record<string, ClientBreakdownData>, rows: Contribution[]) =>
+      mergeClientBreakdownsWithRegressionGuard(
+        JSON.parse(JSON.stringify(previous)), aggregate(rows), new Set(["codex"]),
+      ).merged;
+
+    for (const [input, output] of [[3, 0], [2, 1], [2, 2], [3, 2]]) {
+      const routes = [row("group/a", input, output, 2), row("group/b", 0, 4, 2)];
+      const initial = aggregate([row("gpt-5", input, output + 4, 4, routes.map((route) => route.modelId))]);
+      for (const [addedInput, addedOutput] of [[1, 1], [2, 1], [1, 2], [0, 3]]) {
+        const direct = row("gpt-5", addedInput, addedOutput, 1);
+        // Enumerate every nonzero historical message for the only route that
+        // could host the new record, leaving its other route unchanged.
+        const possible = routes.some(({ tokens }) =>
+          Array.from({ length: tokens.input + 1 }, (_, i) => i).some((i) =>
+            Array.from({ length: tokens.output + 1 }, (_, o) => o).some((o) =>
+              i + o > 0 && i + addedInput === tokens.input && o + addedOutput === tokens.output
+            )
+          )
+        );
+        const incoming = [...routes, direct];
+        const result = merge(initial, incoming);
+        expect(result.codex.cost, JSON.stringify({ input, output, addedInput, addedOutput })).toBeCloseTo(
+          initial.codex.cost + (possible ? 0 : direct.cost), 10,
+        );
+        expect(merge(initial, [...incoming].reverse())).toEqual(result);
+        expect(merge(result, [...incoming].reverse())).toEqual(result);
+      }
+    }
+  });
+
+  test("a different history component can contain the only added message", () => {
+    const parts = (id: string, input: number, output: number, messages: number, routes?: string[]) =>
+      contrib("codex", id, 0, 0, messages, {
+        tokens: splitUsage({ input, output }), cost: 0.0002, routes,
+      });
+    const history = aggregate([
+      parts("gpt-5", 4, 3, 3, ["group/a", "group/b"]),
+      parts("gpt-5-mini", 1, 0, 1, ["group/c"]),
+    ]);
+    const incoming = [
+      parts("group/a", 3, 0, 1),
+      parts("group/b", 0, 2, 1),
+      parts("gpt-5", 1, 1, 1),
+      parts("group/c", 2, 1, 2),
+    ];
+    const merge = (rows: Contribution[]) =>
+      mergeClientBreakdownsWithRegressionGuard(history, aggregate(rows), new Set(["codex"])).merged.codex;
+    const result = merge(incoming);
+    expect(result.cost).toBeCloseTo(history.codex.cost, 10);
+    expect(merge([...incoming].reverse())).toEqual(result);
+  });
+
+  for (const bindings of [255, 256, 257]) {
+    test(`first legacy growth retains message and part bounds at ${bindings} route bindings`, () => {
+      const keys = Array.from({ length: 5 }, (_, model) => [
+        ...Array.from({ length: model === 4 ? bindings - 208 : 50 }, (_, index) => `group/${model}-${index}`),
+        ...(model > 0 ? [`group/link-${model - 1}`] : []),
+        ...(model < 4 ? [`group/link-${model}`] : []),
+      ]);
+      const legacy = new Map<string, Contribution>();
+      const row = (id: string, input: number, messages: number, cost = 0, routes?: string[]) =>
+        contrib("codex", id, input, 0, messages, { tokens: splitUsage({ input }), cost, routes });
+      const stored = keys.map((routes, model) => {
+        routes.forEach((id, index) => {
+          const input = model === 0 && index === 0 ? 100 : model === 0 && index === 1 ? 101 : 1;
+          const messages = model === 0 && index === 1 ? 2 : 1;
+          const previous = legacy.get(id);
+          legacy.set(id, row(id, input + (previous?.tokens.input ?? 0), messages + (previous?.messages ?? 0)));
+        });
+        return row(`gpt-${model}`, model === 0 ? 250 : routes.length, routes.length + Number(model === 0), 0.0001, routes);
+      });
+      expect(keys.flat().length).toBe(bindings);
+      const initial = aggregate(stored);
+      for (const [input, priceProven] of [[100, false], [101, true]] as const) {
+        const direct = row("gpt-0", input, 1, input * 0.000002);
+        const incoming = aggregate([...legacy.values(), direct]);
+        const result = mergeClientBreakdownsWithRegressionGuard(initial, incoming, new Set(["codex"])).merged;
+        expect(result.codex.cost).toBeCloseTo(initial.codex.cost + (priceProven ? direct.cost : 0), 10);
+        const multiple = aggregate([...legacy.values(), direct, row("group/new", 1, 1, 0.000002)]);
+        const grown = mergeClientBreakdownsWithRegressionGuard(initial, multiple, new Set(["codex"])).merged;
+        expect(grown.codex.cost).toBeCloseTo(initial.codex.cost + 0.000002 + (priceProven ? direct.cost : 0), 10);
+      }
+    });
+  }
+
   test("a new legacy quote at unchanged usage anchors only future growth", () => {
     const first = aggregate([routed(["auto/a"])]);
     const route = { ...routed(undefined, "auto/a"), cost: 0.0003 };

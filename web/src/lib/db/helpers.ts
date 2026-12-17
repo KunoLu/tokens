@@ -396,8 +396,36 @@ function hasCompleteTokenUsage(usage: UsageCounts): boolean {
     tokenParts.reduce((total, field) => total + usage[field], 0) === usage.tokens;
 }
 
-type RouteCapacity = { usage: UsageCounts; owners: string[] };
+type RouteCapacity = { key: string; usage: UsageCounts; owners: string[] };
 type UsageDemand = { amount: number; suppliers: number[] };
+const maxFlowRouteBindings = 256;
+
+function fitsUsageLowerBounds(capacity: number[], demands: UsageDemand[]): boolean {
+  // Spend exclusive demands first. A shared demand may use only residual
+  // suppliers; their capacity also bounds the sum of all shared demands.
+  const remaining = [...capacity];
+  for (const { amount, suppliers } of demands) {
+    if (amount < 0) return false;
+    if (suppliers.length === 1) remaining[suppliers[0]] -= amount;
+  }
+  if (remaining.some((amount) => amount < 0)) return false;
+
+  const sharedSuppliers = new Set<number>();
+  let sharedDemand = 0;
+  for (const { amount, suppliers } of demands) {
+    if (!amount || suppliers.length === 1) continue;
+    let available = 0;
+    for (const supplier of suppliers) {
+      available += remaining[supplier];
+      sharedSuppliers.add(supplier);
+    }
+    if (available < amount) return false;
+    sharedDemand += amount;
+  }
+  let sharedCapacity = 0;
+  for (const supplier of sharedSuppliers) sharedCapacity += remaining[supplier];
+  return sharedDemand <= sharedCapacity;
+}
 
 function canSupplyUsage(capacity: number[], demands: UsageDemand[]): boolean {
   type Edge = { to: number; residual: number; reverse: Edge };
@@ -412,7 +440,6 @@ function canSupplyUsage(capacity: number[], demands: UsageDemand[]): boolean {
     graph[from].push(edge);
     graph[to].push(reverse);
   }
-  if (capacity.some((amount) => amount < 0) || demands.some(({ amount }) => amount < 0)) return false;
   let unallocated = demands.reduce((sum, demand) => sum + demand.amount, 0);
   if (unallocated > capacity.reduce((sum, amount) => sum + amount, 0)) return false;
 
@@ -456,6 +483,7 @@ function canCoverRequiredRoutes(
   models: Map<string, UsageCounts>,
   routes: RouteCapacity[],
   fields: readonly ("tokens" | (typeof tokenParts)[number])[],
+  useFlow: boolean,
 ): boolean {
   const suppliersByModel = new Map<string, number[]>();
   const remainingMessages = new Map<string, number>();
@@ -497,26 +525,73 @@ function canCoverRequiredRoutes(
   for (const [owner, messages] of remainingMessages) {
     demands.push({ amount: messages, suppliers: suppliersByModel.get(owner)! });
   }
-  return canSupplyUsage(capacity, demands);
+  return fitsUsageLowerBounds(capacity, demands) && (!useFlow || canSupplyUsage(capacity, demands));
 }
 
-function hasCapacityForHistory(models: Map<string, UsageCounts>, routes: RouteCapacity[]): boolean {
+function hasCapacityForHistory(
+  models: Map<string, UsageCounts>,
+  routes: RouteCapacity[],
+  useFlow: boolean,
+): boolean {
   // Both checks are necessary. Total capacity reserves one token per route
   // owner even when the part is unknown. Part capacity couples route demands
   // to the same shared model budgets without assigning mixed messages to parts.
-  return canCoverRequiredRoutes(models, routes, ["tokens"]) &&
-    canCoverRequiredRoutes(models, routes, tokenParts);
+  return canCoverRequiredRoutes(models, routes, ["tokens"], useFlow) &&
+    canCoverRequiredRoutes(models, routes, tokenParts, useFlow);
+}
+
+function canKeepRouteHistory(usage: UsageCounts, owners: UsageCounts[]): boolean {
+  if (usage.messages < owners.length || usage.tokens < usage.messages ||
+    tokenParts.some((field) => usage[field] < 0)) return false;
+  if (!usage.messages) return !usage.tokens;
+  if (!owners.every((owner) => tokenParts.some((field) => usage[field] > 0 && owner[field] > 0))) return false;
+  // When every remaining message is required, all its parts are historical.
+  return usage.messages !== owners.length || tokenParts.every((field) =>
+    owners.reduce((sum, owner) => sum + owner[field], 0) >= usage[field]
+  );
+}
+
+function singleMessageHosts(
+  previous: ClientBreakdownData,
+  incoming: ClientBreakdownData,
+  modelsByKey: Map<string, string[]>,
+  ownersByRoute: Map<string, string[]>,
+): Map<string, UsageCounts> | undefined {
+  const growth = modelUsageDelta(incoming, previous);
+  if (growth.messages !== 1 || !hasCompleteTokenUsage(growth) ||
+    !hasCompleteTokenUsage(previous) || !hasCompleteTokenUsage(incoming) ||
+    Object.hasOwn(previous.models, "unknown") || Object.hasOwn(incoming.models, "unknown") ||
+    !Object.values(previous.models).every(hasCompleteTokenUsage) ||
+    !Object.values(incoming.models).every(hasCompleteTokenUsage) ||
+    [...ownersByRoute.keys()].some((key) => !Object.hasOwn(incoming.models, key))) return;
+
+  const rows = Object.entries(incoming.models);
+  const hosts = new Map<string, UsageCounts>();
+  const newKeys = rows.filter(([key]) => !modelsByKey.has(key));
+  if (newKeys.length > 1) return;
+  for (const [key, row] of newKeys.length ? newKeys : rows) {
+    const remaining = modelUsageDelta(row, growth);
+    const owners = ownersByRoute.get(key) ?? [];
+    if (!canKeepRouteHistory(remaining, owners.map((id) => previous.models[id]))) continue;
+    if (!modelsByKey.has(key) && remaining.messages) continue;
+    const direct = Object.hasOwn(previous.models, key) ? previous.models[key] : undefined;
+    if (direct && !direct.routes?.length && usageCounts.some((field) => remaining[field] < direct[field])) continue;
+    hosts.set(key, remaining);
+  }
+  return hosts.size ? hosts : undefined;
 }
 
 // A served model may aggregate direct traffic and several routes. If models
 // share a route, its legacy row can only cover the combined history once.
 function firstLegacyCodexBasis(
-  previous: [string, ModelBreakdownData][],
-  incoming: Record<string, ModelBreakdownData>,
+  stored: ClientBreakdownData,
+  submitted: ClientBreakdownData,
   basis: Map<string, LegacyCodexRow>,
 ): LegacyCodexRow | undefined {
   const modelsByKey = new Map<string, string[]>();
   const keysByModel = new Map<string, string[]>();
+  const previous = Object.entries(stored.models ?? {});
+  const incoming = submitted.models;
   const models = new Map(previous);
   const pending = new Set(models.keys());
   const requiredModelsByRoute = new Map<string, string[]>();
@@ -549,6 +624,7 @@ function firstLegacyCodexBasis(
     )) complete = false;
   }
 
+  const hosts = singleMessageHosts(stored, submitted, modelsByKey, requiredModelsByRoute);
   const groupedGrowth = { ...emptyUsage };
   for (const modelId of pending) {
     const group = [modelId];
@@ -576,12 +652,12 @@ function firstLegacyCodexBasis(
     for (const key of keys) {
       const owners = requiredModelsByRoute.get(key);
       if (!owners || !Object.hasOwn(incoming, key)) continue;
-      routes.push({ owners, usage: incoming[key] });
+      routes.push({ key, owners, usage: incoming[key] });
       routeBindings += owners.length;
     }
-    // Bound work for unusually large submissions inside the write path.
-    // Larger or incomplete components cannot rule out overlap this way.
-    const canCheckRoutes = routeBindings <= 256 && Number.isSafeInteger(historical.tokens) &&
+    // Keep the linear bounds for large components without building a flow graph.
+    const useFlow = routeBindings <= maxFlowRouteBindings;
+    const canCheckRoutes = Number.isSafeInteger(historical.tokens) &&
       [...history.values()].every(hasCompleteTokenUsage) &&
       routes.every(({ usage, owners }) =>
         hasCompleteTokenUsage(usage) && usage.messages >= owners.length
@@ -606,10 +682,28 @@ function firstLegacyCodexBasis(
             return false;
           }
           if (!canCheckRoutes) return true;
-          originalCapacity ??= hasCapacityForHistory(history, routes);
+          originalCapacity ??= hasCapacityForHistory(history, routes, useFlow);
           if (!originalCapacity) return true;
           const candidate = new Map(history).set(member, remaining);
-          return hasCapacityForHistory(candidate, routes);
+          if (!hasCapacityForHistory(candidate, routes, useFlow)) return false;
+          if (!hosts) return true;
+
+          // Assuming this single direct message is historical, the entire
+          // increment must fit another old row, including its required owners.
+          const alternatives = [...hosts].filter(([host, usage]) =>
+            host !== key && canKeepRouteHistory(usage, (requiredModelsByRoute.get(host) ?? []).map(
+              (id) => candidate.get(id) ?? models.get(id)!,
+            ))
+          );
+          // Bound repeated checks when several rows could contain the new
+          // message. Fall back to each row's necessary bounds in that case.
+          if (alternatives.length > 1 && alternatives.length * routeBindings > maxFlowRouteBindings) return true;
+          return alternatives.some(([host, usage]) => {
+            if (!keys.has(host) || !requiredModelsByRoute.has(host)) return true;
+            return hasCapacityForHistory(candidate, routes.map((route) =>
+              route.key === host ? { ...route, usage } : route
+            ), useFlow);
+          });
         }
         return tokenParts.some((field) => row[field] > 0 && model[field] > 0);
       });
@@ -662,7 +756,7 @@ function reconcileLegacyCodexRoutes(
   const basis = new Map<string, LegacyCodexRow>();
   const groupedGrowth = previous.legacyCodexRows
     ? undefined
-    : firstLegacyCodexBasis(previousModels, incoming.models, basis);
+    : firstLegacyCodexBasis(previous, incoming, basis);
   for (const [key, row] of Object.entries(previous.legacyCodexRows ?? {})) basis.set(key, row);
 
   const nextRows = new Map<string, LegacyCodexRow>();
