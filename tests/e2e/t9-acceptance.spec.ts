@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { banFixtureUser, deleteFixtureUsers, fixtureUser, registerUser } from "./users";
 
 test("/shame is 404 and Hall of Shame is gone from the nav", async ({ page }) => {
@@ -52,15 +52,45 @@ test("Docs 拒绝跳转到另一源的安装页面", async ({ page, baseURL }) =
   }
 });
 
+const rawPreinstallURL = String.raw`https://raw\.githubusercontent\.com/KunoLu/tokens/(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})/pre-install-tokens`;
+
+const residentSubmissionScripts = {
+  Linux: "enable-tokens-service.sh",
+  Windows: "register-tokens-submit-task.ps1",
+} as const;
+
+async function readCommand(code: Locator) {
+  // The terminal prompt is a separate span and is excluded when copying.
+  return (await code.innerText()).replace(/^\$ /, "");
+}
+
+async function expectResidentSubmissionCommand(
+  panel: Locator,
+  platform: keyof typeof residentSubmissionScripts,
+  origin: string,
+) {
+  const script = residentSubmissionScripts[platform];
+  const downloadURL = `${origin}/${script}`;
+  const expected = platform === "Linux"
+    ? `curl -fsSL ${downloadURL} | bash -s -- ${origin}`
+    : `iex "& { $(irm ${downloadURL}) } -Site ${origin}"`;
+  const command = panel.getByRole("code").filter({ hasText: script });
+  await expect(command).toBeVisible();
+  expect(await readCommand(command), `${platform} resident submission must download and submit to the configured origin`)
+    .toBe(expected);
+}
+
 test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
   const origin = await openDocsOnConfiguredOrigin(page, baseURL);
+  const escapedOrigin = origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const html = await page.content();
   expect(html).not.toContain("tokens.ci");
-  const posixPreinstall = page.getByText(
-    /raw\.githubusercontent\.com\/KunoLu\/tokens\/(?:v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})\/pre-install-tokens\.sh/,
-  ).first();
+  const posixPreinstall = page.getByRole("tabpanel", { name: /macos/i })
+    .getByRole("code").filter({ hasText: "pre-install-tokens.sh" });
   await expect(posixPreinstall).toBeVisible();
-  expect((await posixPreinstall.innerText()).trim().split(/\s+/).at(-1)).toBe(origin);
+  expect(await readCommand(posixPreinstall)).toMatch(
+    new RegExp(String.raw`^curl -fsSL ${rawPreinstallURL}\.sh \| bash -s -- ${escapedOrigin}$`),
+  );
   expect(html).toContain("reopen the terminal");
   await expect(page.getByRole("tabpanel", { name: /macos/i }).getByText(/\. \$PROFILE/)).toHaveCount(0);
   const brewPos = html.indexOf("brew install");
@@ -76,12 +106,14 @@ test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
   await expect(page.getByText(/pre-install-tokens\.ps1/).first()).toBeVisible();
   expect(await page.content()).not.toContain("bunx tokens-cli");
   const windowsPanel = page.getByRole("tabpanel");
-  await expect(windowsPanel.getByRole("code").filter({ hasText: "pre-install-tokens.ps1" }))
-    .toContainText("} -Site " + origin + '"');
+  const windowsPreinstall = windowsPanel.getByRole("code").filter({ hasText: "pre-install-tokens.ps1" });
+  expect(await readCommand(windowsPreinstall)).toMatch(
+    new RegExp(String.raw`^iex "& \{ \$\(irm ${rawPreinstallURL}\.ps1\) \} -Site ${escapedOrigin}"$`),
+  );
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens login" })).toBeVisible();
   await expect(windowsPanel.getByRole("code").filter({ hasText: "tokens submit" })).toBeVisible();
-  await expect(windowsPanel.getByRole("code").filter({ hasText: `${origin}/register-tokens-submit-task.ps1` })).toBeVisible();
+  await expectResidentSubmissionCommand(windowsPanel, "Windows", origin);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(windowsPanel.getByText(/\. \$PROFILE/)).toBeVisible();
   await page.getByRole("tab", { name: /linux/i }).click();
@@ -90,7 +122,9 @@ test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
     name: `Copy command: curl -fsSL ${origin}/install.sh | sh`,
     exact: true,
   })).toBeVisible();
-  await expect(linuxPanel.getByRole("code").filter({ hasText: `${origin}/enable-tokens-service.sh` })).toBeVisible();
+  const linuxInstall = linuxPanel.getByRole("code").filter({ hasText: `${origin}/install.sh | sh` });
+  expect(await readCommand(linuxInstall)).toBe(`curl -fsSL ${origin}/install.sh | sh`);
+  await expectResidentSubmissionCommand(linuxPanel, "Linux", origin);
   await expect(page.getByText("Register on this site and stay signed in before you run tokens login.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Private mode" })).toBeVisible();
   await expect(page.getByRole("code").filter({ hasText: "tokens login --private" })).toBeVisible();
@@ -98,6 +132,28 @@ test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
   expect(html).toContain("These five cover submitting usage.");
   expect(html).not.toContain("Five commands cover the whole workflow.");
 });
+
+for (const platform of ["Linux", "Windows"] as const) {
+  test(`Docs 拒绝 ${platform} 后台命令上报到错误地址`, async ({ page, baseURL }) => {
+    const origin = await openDocsOnConfiguredOrigin(page, baseURL);
+    await page.getByRole("tab", { name: platform, exact: true }).click();
+    const panel = page.getByRole("tabpanel");
+    await expectResidentSubmissionCommand(panel, platform, origin);
+
+    const script = residentSubmissionScripts[platform];
+    const command = panel.getByRole("code").filter({ hasText: script });
+    const wrongTarget = new URL(origin);
+    wrongTarget.port = wrongTarget.port === "19199" ? "19200" : "19199";
+    // Change only the last occurrence (the submission target) in the rendered command.
+    const original = await command.innerText();
+    const targetAt = original.lastIndexOf(origin);
+    const wrongCommand = original.slice(0, targetAt) + wrongTarget.origin + original.slice(targetAt + origin.length);
+    await command.evaluate((element, value) => { element.textContent = value; }, wrongCommand);
+
+    await expect(expectResidentSubmissionCommand(panel, platform, origin))
+      .rejects.toThrow(`${platform} resident submission must download and submit to the configured origin`);
+  });
+}
 
 test("页脚只保留版权与署名行", async ({ page }) => {
   await page.goto("/leaderboard");
