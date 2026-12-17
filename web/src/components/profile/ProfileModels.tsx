@@ -139,32 +139,38 @@ export function ProfileModels({
           <ListBody>
             {filteredUsage.map((usage) => {
               const hasTiers = getSpeedTierRows(usage.speedUsage).length > 0;
+              const routes = usage.routes?.join(", ");
               return (
-              // Tier lines make the model cell taller, so the numeric cells
-              // top-align with the model name instead of floating to the
-              // middle of the grown row.
-              <ListRow key={usage.model} className={cn(hasTiers && "[&>*]:align-top")}>
-                <ListPrimaryCell scope="row">
-                  <ModelIdentity>
-                    <ModelIcon model={usage.model} size={14} />
-                    <ModelName>{usage.model}</ModelName>
-                  </ModelIdentity>
-                  <ModelSpeedTiers usage={usage} />
-                </ListPrimaryCell>
-                <ListCell data-label={t("profile.models.columnTokens")} $align="right">
-                  <NumericValue title={usage.tokens.toLocaleString(locale)}>
-                    {formatNumber(usage.tokens)}
-                  </NumericValue>
-                </ListCell>
-                <ListCell data-label={t("profile.models.columnCost")} $align="right">
-                  <NumericValue $accent>
-                    {formatCurrency(usage.cost)}
-                  </NumericValue>
-                </ListCell>
-                <ListCell data-label={t("profile.models.columnShare")} $align="right">
-                  <NumericValue>{usage.percentage.toFixed(1)}%</NumericValue>
-                </ListCell>
-              </ListRow>
+                // Detail lines make the model cell taller, so the numeric cells
+                // top-align with the model name instead of floating to the
+                // middle of the grown row.
+                <ListRow key={usage.model} className={cn((hasTiers || routes) && "[&>*]:align-top")}>
+                  <ListPrimaryCell scope="row">
+                    <ModelIdentity>
+                      <ModelIcon model={usage.model} size={14} />
+                      <ModelName>{usage.model}</ModelName>
+                    </ModelIdentity>
+                    {routes && (
+                      <div className="mt-1 pl-[1.375rem] text-[0.6875rem] font-normal leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+                        {t("profile.models.requestedVia", { routes })}
+                      </div>
+                    )}
+                    <ModelSpeedTiers usage={usage} />
+                  </ListPrimaryCell>
+                  <ListCell data-label={t("profile.models.columnTokens")} $align="right">
+                    <NumericValue title={usage.tokens.toLocaleString(locale)}>
+                      {formatNumber(usage.tokens)}
+                    </NumericValue>
+                  </ListCell>
+                  <ListCell data-label={t("profile.models.columnCost")} $align="right">
+                    <NumericValue $accent>
+                      {formatCurrency(usage.cost)}
+                    </NumericValue>
+                  </ListCell>
+                  <ListCell data-label={t("profile.models.columnShare")} $align="right">
+                    <NumericValue>{usage.percentage.toFixed(1)}%</NumericValue>
+                  </ListCell>
+                </ListRow>
               );
             })}
           </ListBody>

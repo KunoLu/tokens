@@ -365,6 +365,7 @@ export const dailyBreakdown = pgTable(
             messages: number;
             /** Known-speed usage only; absent/remainder means Unknown. */
             speedUsage?: SpeedUsage[];
+            routes?: string[];
           }>;
           provenance?: {
             schemaVersion: number;
