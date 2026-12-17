@@ -4,11 +4,11 @@ id: 20261217-v111-pr3-archive-and-public-api
 workflow_mode: strict
 mode_source: user
 mode_note: 用户第 768 条确认全程 strict，第 1009 条继续，第 1126 条指派本项。
-status: "checking"
+status: "done"
 branch: sync/v1.1.1-strict-pr3-archive-and-public-api
 created_at: '2026-12-17T09:57:35.754247+08:00'
-updated_at: "2026-12-17T11:47:26.963913+08:00"
-completed_at: null
+updated_at: "2026-12-17T12:10:39.038342+08:00"
+completed_at: "2026-12-17T12:10:39.038342+08:00"
 ---
 # Tokens v1.1.1 第 3 项 · 历史归档与公开用量 API
 
@@ -40,6 +40,7 @@ completed_at: null
 | 2026-12-17T11:26:36.071786+08:00 | in-progress | checking | OMP：修复第 1179 条两项重叠并通过定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版两项回环红灯，修后定向两项通过，正反序、并发、重交、旧 CLI、旧数据和范围对照通过。进入精确提交验证，等待独立复审。 |
 | 2026-12-17T11:43:51.233085+08:00 | checking | in-progress | OMP：开始第 1194 条退审复现及两项修复 | 本地、远端与 PR #44 锁定 12ce20ee719f26497158b9c50705403381aa01bf；未见同工作树并发写者。 |
 | 2026-12-17T11:47:26.963913+08:00 | in-progress | checking | OMP：第 1194 条窗口冲突与 CLI 日期兼容修复通过定向预验 | DDIA confirmed、Legacy characterized、Refactoring proceed。父版三项正确预期红灯，修后四项定向通过，含真实 CLI、回环 PostgreSQL、浏览器及替换快照。进入精确提交验收，等待独立复审。 |
+| 2026-12-17T12:10:39.038342+08:00 | checking | done | OMP：第 1210 条第五轮独立复审 CLEAN，审查意见已齐。同一提交的开发验收为 Rust 2694 通过、0 失败、5 跳过，Bun 268、Node 2、Chromium 19 通过，296 份证据校验一致。独立复验 Chromium 21 项及 Bun 268 项通过。同一父提交的 Linux、Windows、Web 与 Vercel 预览均通过。GitHub 托管 macOS 作业 154028037409 因容量不足排队 900 秒后取消，未分配运行器，执行 0 步，原始工作流结论为 failure。同一父提交于 2026-12-17 12:08:03（UTC+8）完成本机独立干净检出的 macOS 全作业补验，Clippy、发布构建与启动通过，Rust 2694 通过、0 失败、5 跳过。收尾提交待独立复核及适用 CI。 | {"clean_sha":"1c4c8b8dd77b39c7112b12c2e53b278b21d0eb3c","ci_run":"https://github.com/KunoLu/tokens/actions/runs/49970720749"} |
 
 ## 首轮退审 Book Gate Plan
 
