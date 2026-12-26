@@ -79,7 +79,7 @@ TOKENS_API_URL=https://<你的域名> tokens login --private   # 可选：隐藏
 每条命令都要带 `TOKENS_API_URL`（或在当前 shell 里 export 一次）——CLI 默认指向上游站，凭据也不记自己属于哪个站。仓库根目录还提供 `pre-install-tokens.sh` / `pre-install-tokens.ps1` 一键预安装脚本：装 CLI、清旧凭据、把默认指向固定到你的站。可直接从本仓库的 GitHub 公开地址远程执行（钉住审过的 tag 或 commit，不跟随分支漂移）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<你的域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<你的域名>
 ```
 
 预装完成后，`enable-tokens-service.sh`（Linux）与 `register-tokens-submit-task.ps1`（Windows）可配置常驻自动提交——由你部署的站点提供下载，docs 页有现成命令，详见手册。
@@ -110,7 +110,7 @@ npm i -g tokens-cli@latest
 
 原有的 PowerShell `$PROFILE` function 会自动生效，无需重跑 `pre-install-tokens.ps1`。
 
-**刷新历史统计：** 升级后运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若之前提交的 Codex 用量重复计入了 Cindy 副本，请按下方手册选择客户端和日期进行替换。WorkBuddy 复制会话虚高或 OpenCode 全天归零也可按此方式纠正。
+**刷新历史统计：** 升级后运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项；若之前提交的 Codex 用量重复计入了 Cindy 副本，请按下方手册选择客户端和日期进行替换。WorkBuddy 复制会话虚高或 OpenCode 全天归零也可按此方式纠正。如果 Grok 历史用量去重后回落，请先核实原设备日志覆盖受影响日期，再按需使用 `tokens submit -c grok --replace`，以 `--since` 和 `--until` 限定替换范围。
 
 详见 [docs/deploy/tokens-cli-usage.md](./docs/deploy/tokens-cli-usage.md)。
 
@@ -124,7 +124,9 @@ npm i -g tokens-cli@latest
 
 ## 支持的客户端
 
-站点目录接受 63 个客户端，本仓 CLI 扫描其中 61 个。站点也接受上游 CLI 提交的 `artex` 和 `factory-cloud` 用量。文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
+站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。站点也接受 `artex`、`factory-cloud` 与 `new-api` 的用量，但本仓 CLI 不在本机扫描这三种客户端。
+
+文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。CLI 也会在 `~/.lody`、`~/.lody-oss` 与 `LODY_DATA_DIR` 下发现 Lody 隔离配置和 Magpie 网关中的会话，按底层客户端归属。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
 
 <details>
 <summary>各客户端的数据存放位置</summary>

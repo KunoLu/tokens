@@ -4,9 +4,28 @@
 
 本文件只记录本仓库发布的 tag。版本线是 `1.x`。`v27.x` 属于上游 `missuo/tokens`，不是本 fork 的发布版本。
 
-## [Unreleased]
+## [1.1.2] - 2026-12-26
 
-目标版本为 **1.1.1**。
+### 新增
+
+- 解析 Grok Build 的 agent-host 会话快照（`usage.json`、`meta.json` 与 `grok-session-model`），跨来源对账去重（#46；上游 v27.5.4–v27.5.5）。
+- 只读扫描 MiniMax Code（`mcode`）本地运行时数据库 `~/.minimax/v2/sqlite/runtime-state.sqlite`，跳过 `backups/`，并与 `headless/mcode/*.jsonl` 中重叠的记录去重（#46）。
+- 在 `~/.lody`、`~/.lody-oss` 与 `LODY_DATA_DIR` 下发现 Lody 隔离配置和 Magpie 网关会话目录（#46）。
+- 新增 Raven、Raycast Agents 与 Alma 本地采集器，本仓 CLI 本地扫描范围由 61 扩至 64 个客户端。Web 目录新增 `raven`、`raycast-agents`、`alma` 与 `new-api`，由 63 扩至 67 个，并在本站提供 `client-artex.png`、`client-raven.png` 与 `client-raycast-agents.png`（#46）。
+
+### 修复
+
+- 修正 Grok Build 在 `updates.jsonl`、`logs/unified.jsonl` 和 agent-host 快照间的重复计数与日志截断造成的漏计。子代理模型证据冲突时回退到 `grok-unknown`，不猜测模型（#46）。
+- 原生 Codex 与 Claude 扫描排除 Raycast Agents 内嵌的 `provider-sessions`，避免同一用量被重复计算（#46）。
+- `/docs` 的 CLI 统计排除仅 Web 支持的 `new-api`，准确显示 Web 目录 67 个、本仓 CLI 扫描 64 个（#46）。
+
+### 变更
+
+- 无新增数据库 Schema 迁移。本地 `CACHE_FORMAT_VERSION` 维持 9，仅 Grok 的本地 `parser_version(ClientId::Grok)` 从 7 升至 9，自动重扫。Web 提交的 provenance 修订号维持 1。
+- 如果去重后 Grok 历史用量回落，请先核实原设备日志覆盖受影响的每一天，再按需使用 `tokens submit -c grok --replace`，以 `--since` 和 `--until` 限定替换日期。
+- 本仓清单版本（Cargo workspace 与 `packages/cli*`）和钉版脚本 ref 分别推进到 `1.1.2` 与 `v1.1.2`。本仓只发布 tag，没有 GitHub Release；`/install.sh` 仍安装上游 `missuo/tokens` 最新发行版二进制（准备本次 tag 时为 v27.5.5）。
+
+## [1.1.1] - 2026-12-17
 
 ### 新增
 

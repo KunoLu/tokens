@@ -128,10 +128,10 @@ tokens import claude-stats-cache --upload
 
 ```bash
 # macOS / Linux（钉住 commit，不跟随分支漂移）
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<线上域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<线上域名>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.ps1) } -Site https://<线上域名>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.ps1) } -Site https://<线上域名>"
 ```
 
 脚本 URL 指向不可变 ref（tag 或钉版 commit，永不跟随分支）。发版时 `scripts/set-version.sh <version>` 会先把 `web/src/lib/scriptsRef.ts` 的 `PINNED_SCRIPTS_REF` 推进为即将创建的 `v<version>`，并同步替换本手册与 README 的旧 ref——顺序固定为 set-version → commit → tag → deploy。不做 tag 扫描：历史 tag（v27.0.0/v27.0.1）不含 pre-install 脚本，扫到就是 404。部署侧紧急覆盖可用 `TOKENS_SCRIPTS_REF` env（只接受 `vX.Y.Z[-prerelease]` 或 40 位 SHA，非法值回退钉版）。脚本也会被站点 build 复制到 `https://<线上域名>/pre-install-tokens.sh` 作为备选下载路径。
@@ -217,3 +217,15 @@ tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace
 ```
 
 起止日期均包含。**窗口内某天没有本地 Codex 用量时，该设备之前提交的当天 Codex 用量会被删除。** 其他客户端、设备和窗口外日期的历史会保留。纠正 WorkBuddy 或 OpenCode 时，选择对应客户端和受影响日期。
+
+如果 Grok 历史用量去重后回落，请先核实原设备的本地日志覆盖要纠正的每一天，再按需用 `tokens submit -c grok --replace` 限定客户端，并指定实际受影响的起止日期。例如：
+
+```bash
+tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
+```
+
+### 本地扫描与站点目录
+
+站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。`artex`、`factory-cloud` 与 `new-api` 仅由站点接受，本仓 CLI 不扫描。
+
+CLI 会从 `~/.lody`、`~/.lody-oss` 和 `LODY_DATA_DIR` 发现 Lody 隔离配置及 Magpie 网关会话。请在运行 Lody 的设备上扫描；会话用量计入底层客户端，不单独计为 Lody。

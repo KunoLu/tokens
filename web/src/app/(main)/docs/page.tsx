@@ -310,7 +310,20 @@ export default async function DocsPage() {
           <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
             {richText(t("docs.upgradeRefreshHint"), {
               submit: <code className="font-mono text-[13px]">tokens submit</code>,
-              replace: <code className="font-mono text-[13px]">tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace</code>,
+              replace: (
+                <code className="font-mono text-[13px]">
+                  <span className="whitespace-nowrap">tokens submit --client codex</span>{" "}
+                  <span className="whitespace-nowrap">--since 2026-12-01</span>{" "}
+                  <span className="whitespace-nowrap">--until 2026-12-03 --replace</span>
+                </code>
+              ),
+              grokReplace: (
+                <code className="font-mono text-[13px]">
+                  <span className="whitespace-nowrap">tokens submit -c grok --replace</span>{" "}
+                  <span className="whitespace-nowrap">--since 2026-12-01</span>{" "}
+                  <span className="whitespace-nowrap">--until 2026-12-03</span>
+                </code>
+              ),
             })}
           </p>
         </Section>

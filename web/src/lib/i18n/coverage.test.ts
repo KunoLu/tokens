@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolveMessages } from "./messages";
+import docsEn from "./messages/docs/en";
+import docsZh from "./messages/docs/zh-CN";
+import docsJa from "./messages/docs/ja";
 import wrappedEn from "./messages/wrapped/en";
 import wrappedZh from "./messages/wrapped/zh-CN";
 import wrappedJa from "./messages/wrapped/ja";
@@ -72,6 +75,14 @@ describe("catalogue coverage", () => {
     for (const key of forkKeys) {
       expect(typeof readPath(zh, key), `zh-CN missing ${key}`).toBe("string");
       expect(typeof readPath(ja, key), `ja missing ${key}`).toBe("string");
+    }
+  });
+
+  test("every docs translation retains all three history-refresh commands", () => {
+    for (const { upgradeRefreshHint } of [docsEn, docsZh, docsJa]) {
+      expect(upgradeRefreshHint.match(/\{\w+\}/g)?.sort()).toEqual([
+        "{grokReplace}", "{replace}", "{submit}",
+      ]);
     }
   });
 

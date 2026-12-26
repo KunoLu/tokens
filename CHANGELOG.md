@@ -5,9 +5,28 @@
 This file records tags published by this repository. The version line is `1.x`.
 Tags such as `v27.x` belong to upstream `missuo/tokens` and are not releases of this fork.
 
-## [Unreleased]
+## [1.1.2] - 2026-12-26
 
-Target version: **1.1.1**.
+### Added
+
+- Read Grok Build agent-host session snapshots (`usage.json`, `meta.json`, and `grok-session-model`) and reconcile usage across sources without counting it twice (#46; upstream v27.5.4–v27.5.5).
+- Scan the local MiniMax Code (`mcode`) runtime database at `~/.minimax/v2/sqlite/runtime-state.sqlite` read-only, skip `backups/`, and deduplicate overlapping `headless/mcode/*.jsonl` records (#46).
+- Discover Lody’s isolated profiles and Magpie gateway session directories under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR` (#46).
+- Add local Raven, Raycast Agents, and Alma collectors, expanding this fork’s CLI scan from 61 to 64 client types. The Web catalog grows from 63 to 67 with `raven`, `raycast-agents`, `alma`, and `new-api`, and serves `client-artex.png`, `client-raven.png`, and `client-raycast-agents.png` locally (#46).
+
+### Fixed
+
+- Prevent duplicate and undercounted Grok Build usage across `updates.jsonl`, `logs/unified.jsonl`, and agent-host snapshots, including truncated logs. Conflicting subagent model evidence falls back to `grok-unknown` rather than guessing (#46).
+- Exclude Raycast Agents’ embedded `provider-sessions` from native Codex and Claude scans to avoid counting the same usage twice (#46).
+- Exclude Web-only `new-api` from `/docs`’ CLI count so the page correctly reports 67 Web client types and 64 scanned by this fork’s CLI (#46).
+
+### Changed
+
+- No new database schema migration. The local `CACHE_FORMAT_VERSION` remains 9; only Grok’s local `parser_version(ClientId::Grok)` advances from 7 to 9 for an automatic rescan. The Web submission provenance revision remains 1.
+- If deduplication lowers historical Grok counts, check that the original device’s logs cover every affected day. If needed, use `tokens submit -c grok --replace` with `--since` and `--until` to replace only that period.
+- This repository’s manifest versions (Cargo workspace and `packages/cli*`) and pinned script refs advance to `1.1.2` and `v1.1.2`, respectively. This repository publishes tags only, with no GitHub Releases. `/install.sh` still installs the latest upstream `missuo/tokens` release binary (v27.5.5 when preparing this tag).
+
+## [1.1.1] - 2026-12-17
 
 ### Added
 

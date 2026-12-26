@@ -195,7 +195,7 @@ test("Docs keeps Install / Everyday / Supported clients and drops removed sectio
   await expect(page.getByRole("heading", { name: "The verified badge" })).toHaveCount(0);
 });
 
-test("Privacy, Terms, Settings, embed and badge still respond", async ({ page }) => {
+test("Privacy, Terms, Settings and anonymous archive still respond", async ({ page }) => {
   const privacy = await page.goto("/privacy");
   expect(privacy?.status()).toBe(200);
   await expect(page.getByRole("heading", { name: "Privacy Policy" })).toBeVisible();
@@ -206,19 +206,24 @@ test("Privacy, Terms, Settings, embed and badge still respond", async ({ page })
   expect(settings?.status()).toBe(200);
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  const archive = await page.request.post("/api/archive", { data: {} });
+  expect(archive.status()).toBe(401);
+  expect(await archive.json()).toEqual({ error: "Not authenticated" });
+});
+
+test("Embed and badge SVG endpoints still respond", async ({ page }) => {
+  test.skip(process.env.TOKENS_E2E_SKIP_DB === "1", "Requires the loopback Postgres fixture");
   const embed = await page.goto("/api/embed/tokens/svg");
   expect(embed?.status()).toBe(200);
   expect(embed?.headers()["content-type"] ?? "").toContain("image/svg+xml");
   const badge = await page.goto("/api/badge/tokens/svg");
   expect(badge?.status()).toBe(200);
   expect(badge?.headers()["content-type"] ?? "").toContain("image/svg+xml");
-  const archive = await page.request.post("/api/archive", { data: {} });
-  expect(archive.status()).toBe(401);
-  expect(await archive.json()).toEqual({ error: "Not authenticated" });
 });
 
 
 test("banned profile still renders and login is 403", async ({ page }) => {
+  test.skip(process.env.TOKENS_E2E_SKIP_DB === "1", "Requires the loopback Postgres fixture");
   const user = fixtureUser(`t9${Date.now().toString(36)}`, "a");
   try {
     await registerUser(page, user);
@@ -257,19 +262,26 @@ test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page 
     { type: "sbtd.sourceLocatorDigest", description: createHash("sha256").update(locator).digest("hex") },
   );
 
-  for (const [path, explanation] of [
-    ["/docs", /accepts 63 client types.*scans 61 of them/i],
-    ["/zh-CN/docs", /接受 63 个客户端.*扫描其中 61 个/],
-    ["/ja/docs", /63 種類のクライアント.*そのうち 61 種類をスキャン/],
+  for (const [path, explanation, grokAdvice] of [
+    ["/docs", /accepts 67 client types.*scans 64 of them/i, /Grok.*deduplication.*check the local logs/],
+    ["/zh-CN/docs", /接受 67 个客户端.*扫描其中 64 个/, /Grok.*去重.*核实.*本地日志/],
+    ["/ja/docs", /67 種類のクライアント.*そのうち 64 種類をスキャン/, /Grok.*重複除外.*ローカルログ.*確認/],
   ] as const) {
     const response = await page.goto(path);
     expect(response?.status()).toBe(200);
     const clients = page.locator("#clients");
     await expect(clients.getByText(explanation)).toBeVisible();
     await expect(clients.getByText(/Orca.*Paseo.*Cindy/)).toBeVisible();
-    for (const name of ["Orca", "Paseo", "Cindy", "Mizar", "Freehand", "Mistral Vibe"]) {
+    for (const name of [
+      "Orca", "Paseo", "Cindy", "Mizar", "Freehand", "Mistral Vibe",
+      "Raven", "Raycast Agents", "Alma", "New API",
+    ]) {
       await expect(clients.getByText(name, { exact: true })).toBeVisible();
     }
-    await expect(clients.getByRole("listitem")).toHaveCount(66);
+    await expect(clients.getByRole("listitem")).toHaveCount(70);
+    const grokCommand = String.raw`tokens submit -c grok --replace --since \d{4}-\d{2}-\d{2} --until \d{4}-\d{2}-\d{2}`;
+    await expect(page.getByText(grokAdvice)).toContainText(
+      new RegExp(`${grokAdvice.source}.*${grokCommand}`),
+    );
   }
 });
