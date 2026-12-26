@@ -185,11 +185,18 @@ pub(crate) fn for_each_json_line_with_bytes(
         return;
     };
 
-    let mut reader = std::io::BufReader::new(file);
+    let _ = read_json_lines_with_bytes(&mut std::io::BufReader::new(file), sink);
+}
+
+/// Like [`for_each_json_line_with_bytes`], but report a partial read to cache callers.
+pub(crate) fn read_json_lines_with_bytes(
+    reader: &mut impl BufRead,
+    sink: &mut dyn FnMut(JsonLineBytes<'_>) -> ControlFlow<()>,
+) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut at_start = true;
 
-    while let Ok(Some(start)) = read_line_payload(&mut reader, &mut buf, &mut at_start) {
+    while let Some(start) = read_line_payload(reader, &mut buf, &mut at_start)? {
         let bytes = &buf[start..];
         let text = String::from_utf8_lossy(bytes);
         let trimmed = text.trim();
@@ -205,6 +212,7 @@ pub(crate) fn for_each_json_line_with_bytes(
             break;
         }
     }
+    Ok(())
 }
 
 impl<R: BufRead> Iterator for LossyLines<R> {

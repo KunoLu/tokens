@@ -2,18 +2,22 @@ Feature: 网站接收客户端用量与解析修正
   # Trace: web/src/lib/validation/submission.test.ts；提交校验与日用量合并契约，不运行生产数据库。
 
   Scenario Outline: 接收新客户端的第 1 版用量
-    Given CLI 已为 <客户端> 生成第 1 版日用量
-    When CLI 提交用量
+    Given 有一份 <客户端> 的第 1 版日用量
+    When 提交方提交这份用量
     Then 网站接受该客户端标识与用量
 
     Examples:
-      | 客户端   |
-      | qoder    |
-      | kwwk     |
-      | trae-cli |
-      | mizar    |
-      | freehand |
-      | vibe     |
+      | 客户端         |
+      | qoder          |
+      | kwwk           |
+      | trae-cli       |
+      | mizar          |
+      | freehand       |
+      | vibe           |
+      | raven          |
+      | raycast-agents |
+      | alma           |
+      | new-api        |
 
   Scenario Outline: 新解析版本纠正同一设备的日用量
     Given <客户端> 的第 1 版解析将 3000 个 token 记在同一天

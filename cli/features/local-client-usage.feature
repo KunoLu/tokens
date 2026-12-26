@@ -93,6 +93,59 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     When CLI 扫描本地客户端
     Then 三份用量分别归入 mizar、freehand 和 vibe
 
+  Scenario: Grok Build 在没有旧日志时仍统计 agent-host 快照
+    Given 同一 Grok Build 会话只有 agent-host 用量快照和一份较旧的快照副本
+    When CLI 冷扫后再次使用缓存扫描
+    Then 两次均按较新的快照统计 grok 用量，不把旧副本当作新增用量
+
+  Scenario: Grok Build 的部分统一日志不漏计快照和旧日志里的独立用量
+    Given 同一 Grok Build 会话的快照、旧日志和统一日志记录了部分相同用量
+    And 统一日志仅覆盖部分推理调用，旧日志还有更早的独立用量
+    When CLI 汇总三个来源
+    Then 已覆盖的调用只计一次并保留统一日志中的用量分项
+    And 快照中未覆盖的用量和旧日志中的独立用量仍计入 grok
+
+  Scenario: MiniMax Code 本地数据库与无头日志重叠时优先使用本地记录
+    Given 同一 MiniMax Code 调用同时记录在本地 SQLite 和无头 JSONL 中
+    And 数据库记录了该调用的实际费用与推理用量，两种来源也各有不重叠的调用
+    When CLI 冷扫后再次使用缓存汇总
+    Then 两次均只统计一次重叠调用并保留数据库的费用与推理用量
+    And 两种来源独有的调用仍归入 mcode
+
+  Scenario: MiniMax Code 重新扫描活动数据库而不计备份
+    Given CLI 已扫描 MiniMax Code 的活动数据库，备份目录也留有历史副本
+    When 应用提交一笔仍在 WAL 中的新用量后 CLI 再次扫描
+    Then mcode 汇总包含新增用量且不计入备份中的记录
+
+  Scenario: Lody 云端和本地 profile 的隔离会话归入原客户端
+    Given Lody 的云端与本地配置分别保有受管理的会话及 Magpie 路由会话
+    When CLI 扫描指定主目录下的已启用客户端
+    Then 发现隔离目录中的用量并按原客户端归类
+    And 不另设 Lody 客户端
+
+  Scenario: Lody 中重复的 Codex 用量仍保留原生来源
+    Given 同一 Codex 会话的用量出现在原生归档、Lody 和 Cindy 中，Lody 也有独立会话
+    When CLI 同时扫描这些来源
+    Then 重复用量只计一次并保留原生来源的提供商
+    And Lody 中独立的 Codex 会话仍计入
+
+  Scenario: Raven 统计本地调用遥测而不重计委派副本
+    Given Raven 本地记录一次调用的用量、明确上报的零费用及一条重复的委派记录
+    When CLI 扫描本地用量
+    Then 调用只计入 raven 一次，推理用量不重复计入输出，零费用仍保留
+
+  Scenario: Raycast Agents 使用本地账本而不重计嵌入的提供商会话
+    Given Raycast Agents 的活动账本记录两笔用量相同但独立的调用增量
+    And 应用内还有对应的 Codex 或 Claude 会话副本
+    When CLI 同时扫描 Raycast Agents 和对应提供商客户端
+    Then 两笔增量分别计入 raycast-agents，缓存用量仍分项统计
+    And 应用内的提供商副本不另计为 Codex 或 Claude 用量
+
+  Scenario: Alma 活动数据库的主会话及辅助调用均计入用量
+    Given Alma 的本地数据库记录了主会话用量和仍在 WAL 中的辅助调用用量
+    When CLI 扫描 Alma
+    Then 主会话和辅助调用均计入 alma，已包含在输入或输出中的缓存或推理用量不重复计算
+
   Scenario: Orca 隔离会话归到 Antigravity CLI
     Given Orca 在隔离配置中写入 Antigravity CLI 会话
     When CLI 扫描 Antigravity CLI 用量

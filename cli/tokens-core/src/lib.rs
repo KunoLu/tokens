@@ -2173,14 +2173,65 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::cursor::parse_cursor_file,
     );
 
-    parse_cached_lane(
-        &scan_result,
-        &mut source_cache,
-        pricing,
-        &mut all_messages,
-        ClientId::Mcode,
-        sessions::mcode::parse_mcode_file,
-    );
+    let mcode_identity = message_cache::CacheIdentity::for_client(ClientId::Mcode);
+    let mcode_jsonl_outcomes: Vec<CachedParseOutcome> = scan_result
+        .get(ClientId::Mcode)
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source(
+                mcode_identity,
+                path,
+                &source_cache,
+                pricing,
+                sessions::mcode::parse_mcode_file,
+            )
+        })
+        .collect();
+    let mcode_db_outcomes: Vec<_> = scan_result
+        .mcode_dbs
+        .par_iter()
+        .map(|db_path| {
+            load_or_parse_source_with_fingerprint_and_policy(
+                mcode_identity,
+                db_path,
+                &source_cache,
+                pricing,
+                HistoryRetention::LiveFileOnly,
+                message_cache::SourceFingerprint::check_sqlite_path,
+                |path, _| {
+                    let scan = sessions::mcode::scan_mcode_sqlite(path);
+                    (scan.messages, scan.complete)
+                },
+            )
+        })
+        .collect();
+    let mut mcode_seen: HashSet<String> = HashSet::new();
+    // First match wins. Only the runtime row carries reported cost, reasoning
+    // tokens and workspace metadata for calls also captured by headless.
+    for (db_path, outcome) in scan_result.mcode_dbs.iter().zip(mcode_db_outcomes) {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        } else if outcome.invalidate_cache {
+            source_cache.remove(mcode_identity, db_path);
+        }
+    }
+    for outcome in mcode_jsonl_outcomes {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
 
     parse_cached_lane(
         &scan_result,
@@ -2202,19 +2253,22 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 message_cache::CacheIdentity::for_client(ClientId::Grok),
                 path,
                 &source_cache,
-                pricing,
+                None,
                 message_cache::SourceFingerprint::check_grok_path_samples_only,
                 sessions::grok::parse_grok_file,
             )
         })
         .collect();
-    let mut grok_messages = Vec::new();
+    let mut grok_files = Vec::with_capacity(grok_outcomes.len());
     for outcome in grok_outcomes {
-        grok_messages.extend(outcome.messages);
+        grok_files.push(outcome.messages);
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
         }
     }
+    let grok_messages = sessions::grok::deduplicate_grok_messages(
+        sessions::grok::select_latest_agent_host_snapshots(grok_files),
+    );
     let mut selected_grok_messages = sessions::grok::prefer_unified_log_messages(grok_messages);
     apply_pricing_to_messages(&mut selected_grok_messages, pricing);
     all_messages.extend(selected_grok_messages);
@@ -2908,6 +2962,31 @@ fn parse_all_messages_streaming<S: MessageSink>(
     apply_pricing_to_messages(&mut merged_vibe_messages, pricing);
     all_messages.extend(merged_vibe_messages);
 
+    let raven_identity = message_cache::CacheIdentity::for_client(ClientId::Raven);
+    let raven_paths = scan_result.get(ClientId::Raven);
+    let raven_outcomes: Vec<_> = raven_paths
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint_and_policy(
+                raven_identity,
+                path,
+                &source_cache,
+                pricing,
+                HistoryRetention::LiveFileOnly,
+                message_cache::SourceFingerprint::check_path_samples_only,
+                |path, _| sessions::raven::scan_raven_file(path),
+            )
+        })
+        .collect();
+    for (path, outcome) in raven_paths.iter().zip(raven_outcomes) {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        } else if outcome.invalidate_cache {
+            source_cache.remove(raven_identity, path);
+        }
+    }
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so
@@ -3256,6 +3335,34 @@ fn parse_all_messages_streaming<S: MessageSink>(
         all_messages.extend(outcome.messages);
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
+        }
+    }
+
+    let alma_identity = message_cache::CacheIdentity::for_client(ClientId::Alma);
+    let mut alma_seen = HashSet::new();
+    for path in scan_result.alma_db_paths() {
+        let outcome = load_or_parse_source_with_fingerprint_and_policy(
+            alma_identity,
+            &path,
+            &source_cache,
+            pricing,
+            HistoryRetention::LiveFileOnly,
+            message_cache::SourceFingerprint::check_sqlite_path,
+            |path, _| {
+                let scan = sessions::alma::scan_alma_sqlite(path);
+                (scan.messages, scan.complete)
+            },
+        );
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut alma_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        } else if outcome.invalidate_cache {
+            source_cache.remove(alma_identity, &path);
         }
     }
 
@@ -3619,6 +3726,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
         workbuddy_detailed_messages,
         workbuddy_fallback_messages,
     ));
+
+    for db in scan_result.get(ClientId::RaycastAgents) {
+        let mut messages = sessions::raycast_agents::parse(db);
+        apply_pricing_to_messages(&mut messages, pricing);
+        all_messages.extend(messages);
+    }
 
     if include_synthetic {
         if let Some(db_path) = &scan_result.synthetic_db {
@@ -7031,6 +7144,318 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn test_parse_all_messages_grok_three_sources_cold_and_warm_parity() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_root = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let usage_json = r#"{"sessionId":"sess-e2e","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":950,"outputTokens":100,"cachedReadTokens":150,"reasoningTokens":20,"totalTokens":1050,"modelCalls":4,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:00:05Z","turnId":"t-covered","inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2,"primaryModelId":"grok-4.7"},{"turnNumber":2,"endedAt":"2026-12-04T13:05:00Z","turnId":"t-remainder","inputTokens":600,"outputTokens":60,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":660,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#;
+
+        let ah_dir = source_home
+            .path()
+            .join(".grok/agent-host/sessions/sess-e2e");
+        std::fs::create_dir_all(&ah_dir).unwrap();
+        std::fs::write(ah_dir.join("usage.json"), usage_json).unwrap();
+
+        // Copied usage.json mirror under extraScanPaths must dedup rather than double-count.
+        let backup_ah_dir = backup_root.path().join("agent-host/sessions/sess-e2e");
+        std::fs::create_dir_all(&backup_ah_dir).unwrap();
+        std::fs::write(backup_ah_dir.join("usage.json"), usage_json).unwrap();
+
+        let legacy_dir = source_home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fproject/sess-e2e");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("updates.jsonl"),
+            r#"{"method":"session/update","params":{"sessionId":"sess-e2e","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2}},"_meta":{"agentTimestampMs":1796389208000,"modelId":"grok-4.7"}}}"#,
+        )
+        .unwrap();
+
+        let logs_dir = source_home.path().join(".grok/logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::write(
+            logs_dir.join("unified.jsonl"),
+            concat!(
+                r#"{"ts":"2026-12-04T13:00:01Z","pid":11,"sid":"sess-e2e","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":120,"cached_prompt_tokens":20,"completion_tokens":14,"reasoning_tokens":4}}"#,
+                "\n",
+                r#"{"ts":"2026-12-04T13:00:03Z","pid":11,"sid":"sess-e2e","msg":"shell.turn.inference_done","ctx":{"loop_index":2,"prompt_tokens":230,"cached_prompt_tokens":30,"completion_tokens":26,"reasoning_tokens":6}}"#,
+            ),
+        )
+        .unwrap();
+
+        let mut litellm = HashMap::new();
+        litellm.insert(
+            "grok-4.7".to_string(),
+            pricing::ModelPricing {
+                input_cost_per_token: Some(0.000002),
+                output_cost_per_token: Some(0.00001),
+                cache_read_input_token_cost: Some(0.0000005),
+                ..Default::default()
+            },
+        );
+        let pricing = pricing::PricingService::new(litellm, HashMap::new());
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_root.path()] }
+            }))
+            .unwrap();
+
+        let assert_priced = |msgs: &[sessions::UnifiedMessage], label: &str| {
+            assert_eq!(msgs.len(), 3, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                1_050,
+                "{label}"
+            );
+            assert_eq!(
+                msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                2,
+                "{label}"
+            );
+            assert!(
+                msgs.iter()
+                    .all(|m| m.model_id == "grok-4.7" && m.cost > 0.0),
+                "{label}: {msgs:?}"
+            );
+        };
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                Some(&pricing),
+                false,
+                &scanner_settings,
+            );
+            assert_priced(&msgs, label);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_uses_only_the_newest_agent_host_snapshot_cold_and_warm() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_root = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let write_usage = |dir: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("usage.json"), body).unwrap();
+        };
+
+        // Live snapshots: s1 finished t1 (110 tokens); s2 has two finished turns (330 tokens).
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s1"),
+            r#"{"sessionId":"s1","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"startedAt":"2026-12-04T13:00:00Z","endedAt":"2026-12-04T13:05:00Z","turnId":"t1","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s2"),
+            r#"{"sessionId":"s2","updatedAt":"2026-12-04T14:02:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},{"turnId":"t2","endedAt":"2026-12-04T14:02:00Z","inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        // s3: backup has a newer explicit `updatedAt` with attributed model (same tokens & turn clock).
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s3"),
+            r#"{"sessionId":"s3","updatedAt":"2026-12-04T15:01:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1}]}"#,
+        );
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s3"),
+            r#"{"sessionId":"s3","updatedAt":"2026-12-04T15:02:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+
+        // Older backups of s1 (in-progress startedAt turn) and s2 (session-gap before t2 landed).
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s1"),
+            r#"{"sessionId":"s1","updatedAt":"2026-12-04T13:02:00Z","session":{"inputTokens":36,"outputTokens":4,"totalTokens":40,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"startedAt":"2026-12-04T13:00:00Z","turnId":"t1","inputTokens":36,"outputTokens":4,"totalTokens":40,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s2"),
+            r#"{"sessionId":"s2","updatedAt":"2026-12-04T14:01:30Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_root.path()] }
+            }))
+            .unwrap();
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                None,
+                false,
+                &scanner_settings,
+            );
+            assert_eq!(msgs.len(), 4, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                540,
+                "{label}"
+            );
+            assert_eq!(
+                msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                4,
+                "{label}"
+            );
+            let s3 = msgs.iter().find(|m| m.session_id == "s3").unwrap();
+            assert_eq!(s3.model_id, "grok-4.7", "{label}: newer snapshot must win");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_skips_legacy_usage_json_cold_and_warm() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let legacy_dir = source_home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fproject/sess-legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("summary.json"),
+            r#"{"current_model_id":"grok-4.6","updated_at":"2026-09-10T12:10:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            legacy_dir.join("updates.jsonl"),
+            r#"{"method":"session/update","params":{"sessionId":"sess-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":200,"outputTokens":20,"cachedReadTokens":40,"reasoningTokens":4,"totalTokens":220,"modelCalls":2}},"_meta":{"agentTimestampMs":1789041660000,"modelId":"grok-4.6"}}}"#,
+        )
+        .unwrap();
+        // Legacy companion usage.json with divergent totals and -build model must be ignored.
+        std::fs::write(
+            legacy_dir.join("usage.json"),
+            r#"{"sessionId":"sess-legacy","updatedAt":"2026-09-10T12:03:00Z","session":{"inputTokens":800,"outputTokens":80,"totalTokens":880,"primaryModelId":"grok-4.6-build"},"turns":[{"turnNumber":1,"endedAt":"2026-09-10T12:02:00Z","inputTokens":800,"outputTokens":80,"totalTokens":880,"primaryModelId":"grok-4.6-build"}]}"#,
+        )
+        .unwrap();
+
+        // Real Grok 2.x agent-host session, mirrored in backup_home.
+        let ah_usage_json = r#"{"sessionId":"sess-ah","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":400,"outputTokens":40,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":440,"modelCalls":2,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:05:00Z","turnId":"ah-t1","inputTokens":400,"outputTokens":40,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":440,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#;
+        let ah_dir = source_home.path().join(".grok/agent-host/sessions/sess-ah");
+        std::fs::create_dir_all(&ah_dir).unwrap();
+        std::fs::write(
+            ah_dir.join("meta.json"),
+            r#"{"workspacePaths":["/tmp/project-ah"]}"#,
+        )
+        .unwrap();
+        std::fs::write(ah_dir.join("grok-session-model"), "grok-4.7\n").unwrap();
+        std::fs::write(ah_dir.join("usage.json"), ah_usage_json).unwrap();
+
+        let backup_ah_dir = backup_home.path().join("agent-host/sessions/sess-ah");
+        std::fs::create_dir_all(&backup_ah_dir).unwrap();
+        std::fs::write(backup_ah_dir.join("usage.json"), ah_usage_json).unwrap();
+
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_home.path()] }
+            }))
+            .unwrap();
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                None,
+                false,
+                &scanner_settings,
+            );
+            assert_eq!(msgs.len(), 2, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                660,
+                "{label}"
+            );
+            assert!(
+                msgs.iter().all(|m| !m.model_id.ends_with("-build")),
+                "{label}: unexpected -build model: {msgs:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_deduplicates_mirrored_unified_and_legacy_copies() {
+        let unified_line = concat!(
+            r#"{"ts":"2026-12-04T13:04:59Z","pid":7,"sid":"s-mirror","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+            "\n"
+        );
+        let usage_json = r#"{"sessionId":"s-mirror","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T13:05:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#;
+        let legacy_partial_line = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"eventId":"ev1","agentTimestampMs":1796392799000,"modelId":"grok-4.7"}}}"#,
+            "\n"
+        );
+        let legacy_full_line = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":200,"outputTokens":20,"totalTokens":220}},"_meta":{"eventId":"ev1","agentTimestampMs":1796392800000,"modelId":"grok-4.7"}}}"#,
+            "\n"
+        );
+
+        for primary_has_partial in [false, true] {
+            let cache_home = tempfile::TempDir::new().unwrap();
+            let source_home = tempfile::TempDir::new().unwrap();
+            let backup_root = tempfile::TempDir::new().unwrap();
+            let _cache_env = redirect_cache_home(cache_home.path());
+
+            let (primary_legacy, backup_legacy) = if primary_has_partial {
+                (legacy_partial_line, legacy_full_line)
+            } else {
+                (legacy_full_line, legacy_partial_line)
+            };
+
+            for (root, legacy_line) in [
+                (source_home.path().join(".grok"), primary_legacy),
+                (backup_root.path().to_path_buf(), backup_legacy),
+            ] {
+                std::fs::create_dir_all(root.join("logs")).unwrap();
+                std::fs::create_dir_all(root.join("agent-host/sessions/s-mirror")).unwrap();
+                std::fs::create_dir_all(root.join("sessions/%2Ftmp%2Fproj/s-legacy")).unwrap();
+                std::fs::write(root.join("logs/unified.jsonl"), unified_line).unwrap();
+                std::fs::write(
+                    root.join("agent-host/sessions/s-mirror/usage.json"),
+                    usage_json,
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("sessions/%2Ftmp%2Fproj/s-legacy/updates.jsonl"),
+                    legacy_line,
+                )
+                .unwrap();
+            }
+
+            let scanner_settings: scanner::ScannerSettings =
+                serde_json::from_value(serde_json::json!({
+                    "extraScanPaths": { "grok": [backup_root.path()] }
+                }))
+                .unwrap();
+            for label in ["cold", "warm"] {
+                let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                    source_home.path().to_str().unwrap(),
+                    &["grok".to_string()],
+                    None,
+                    false,
+                    &scanner_settings,
+                );
+                assert_eq!(msgs.len(), 2, "{label}: {msgs:?}");
+                assert_eq!(
+                    msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                    330,
+                    "{label}"
+                );
+                assert_eq!(
+                    msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                    2,
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn test_parse_all_messages_with_pricing_kimi_deduplicates_repeated_status_updates() {
         let cache_home = tempfile::TempDir::new().unwrap();
         let source_home = tempfile::TempDir::new().unwrap();
@@ -10320,6 +10745,83 @@ mod tests {
             messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(),
             5,
         );
+    }
+
+    // local-client-usage.feature: Lody 中重复的 Codex 用量仍保留原生来源
+    #[test]
+    #[serial_test::serial]
+    fn lody_and_cindy_keep_native_codex_usage_and_resolve_independent_magpie_usage() {
+        let cache = tempfile::tempdir().unwrap();
+        let _cache = redirect_cache_home(cache.path());
+        let home = tempfile::tempdir().unwrap();
+        let home_dir = home.path().to_str().unwrap();
+        let write_rollout = |root: &Path, id: &str, provider: &str, model: &str| {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(
+                root.join(format!("rollout-2026-12-01T08-00-00-{id}.jsonl")),
+                format!(
+                    concat!(
+                        "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{}\",\"model_provider\":\"{}\"}}}}\n",
+                        "{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"{}\"}}}}\n",
+                        "{{\"type\":\"token_usage_record\",\"payload\":{{\"response_id\":\"{}\",\"usage\":{{\"input_tokens\":30,\"output_tokens\":3}}}}}}\n",
+                        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":30}},\"last_token_usage\":{{\"input_tokens\":30,\"output_tokens\":3}}}}}}}}\n",
+                    ),
+                    id, provider, model, id,
+                ),
+            )
+            .unwrap();
+        };
+        let native_id = "01a24335-1f97-7f11-8275-c5504d66cebc";
+        let independent_id = "01a24335-1f97-7f11-8275-c5504d66cebf";
+        let native = home.path().join(".codex/archived_sessions");
+        let app_data = crate::clients::PathRoot::AppData.resolve_with_env_strategy(home_dir, false);
+        let cindy = Path::new(&app_data).join("CindyGlobal/codex-home/sessions");
+        let lody = home.path().join(".lody/magpie/gateway/codex/sessions");
+        write_rollout(&native, native_id, "openai", "gpt-5");
+        write_rollout(&cindy, native_id, "cindy_gateway", "gpt-5");
+        write_rollout(&lody, native_id, "lody_gateway", "gpt-5");
+        write_rollout(&lody, independent_id, "lody_gateway", "group/auto-gpt-5");
+
+        let ledger = home.path().join(".config/magpie/usage.jsonl");
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ledger,
+            format!(
+                "{{\"agent\":\"codex\",\"status\":200,\"response_id\":\"{independent_id}\",\"req\":\"group/auto-gpt-5\",\"provider\":\"openai\",\"model\":\"gpt-5-mini\"}}\n"
+            ),
+        )
+        .unwrap();
+
+        for _ in 0..2 {
+            let messages = parse_all_messages_with_pricing_with_env_strategy(
+                home_dir,
+                &["codex".into()],
+                None,
+                false,
+                &scanner::ScannerSettings::default(),
+            );
+            assert_eq!(messages.len(), 2, "retain the independent Lody turn once");
+            let native = messages
+                .iter()
+                .find(|row| row.session_id.ends_with(native_id))
+                .expect("native rollout");
+            assert_eq!(native.provider_id, "openai");
+            assert_eq!(native.model_id, "gpt-5");
+            let routed = messages
+                .iter()
+                .find(|row| row.session_id.ends_with(independent_id))
+                .expect("independent Lody rollout");
+            assert_eq!(routed.model_id, "gpt-5-mini");
+            assert_eq!(routed.provider_id, "openai");
+            assert_eq!(
+                routed.route.as_ref().map(|route| route.requested.as_str()),
+                Some("group/auto-gpt-5"),
+            );
+            assert_eq!(
+                messages.iter().map(|row| row.tokens.total()).sum::<i64>(),
+                66
+            );
+        }
     }
 
     #[test]
@@ -16020,5 +16522,107 @@ mod tests {
             outside_root.agent.as_deref(),
             Some(sessions::codex::CODEX_DEFAULT_AGENT)
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_mcode_scans_local_sqlite_and_deduplicates_with_headless_stream() {
+        let cache = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(cache.path());
+        let home = tempfile::tempdir().unwrap();
+
+        // 1. Headless stream containing turn-1 (overlaps SQLite)
+        let headless_dir = home.path().join(".config/tokens/headless/mcode");
+        std::fs::create_dir_all(&headless_dir).unwrap();
+        std::fs::write(
+            headless_dir.join("run.jsonl"),
+            concat!(
+                r#"{"type":"message","message":{"turnId":"turn-1","role":"assistant","timestamp":1796888879620,"usage":{"inputTokens":1000,"outputTokens":200,"cacheReadTokens":300,"cacheWriteTokens":0}}}"#,
+                "\n",
+                r#"{"schemaVersion":1,"type":"exec.result","sessionId":"mvs_1","turnId":"turn-1","status":"succeeded","model":{"providerId":"minimax","modelId":"MiniMax-M2.5"},"durationMs":10}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        // Runtime turn-1 overlaps headless; turn-2 is only in SQLite.
+        let db_path = home.path().join(".minimax/v2/sqlite/runtime-state.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE local_runtime_token_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                framework_type TEXT NOT NULL,
+                turn_id TEXT,
+                model TEXT,
+                ts INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                cache_read_tokens INTEGER NOT NULL,
+                cache_write_tokens INTEGER NOT NULL,
+                cost_usd REAL,
+                raw TEXT
+            );
+            "#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_1', 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M2.5', 1796888879620, 1000, 200, 17, 300, 0, 0.12)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_2', 'mavis', 'pi-agent', 'turn-2', 'custom_provider:magpie/trae-cn~minimax-m4-max', 1796888900000, 4000, 500, 0, 1000, 0, 0.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+
+        // Cold and warm scans both reconcile the original records.
+        for _ in 0..2 {
+            let messages = parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(),
+                &["mcode".to_string()],
+                None,
+            );
+            assert_eq!(messages.len(), 2);
+            let total_input: i64 = messages.iter().map(|m| m.tokens.input).sum();
+            let total_output: i64 = messages.iter().map(|m| m.tokens.output).sum();
+            let total_cache_read: i64 = messages.iter().map(|m| m.tokens.cache_read).sum();
+            assert_eq!(total_input, 5000);
+            assert_eq!(total_output, 700);
+            assert_eq!(total_cache_read, 1300);
+            let shared = messages.iter().find(|m| m.session_id == "mvs_1").unwrap();
+            assert_eq!(shared.tokens.reasoning, 17);
+            assert_eq!(shared.cost_source, sessions::CostSource::ProviderReported);
+            assert_eq!(shared.cost, 0.12);
+            assert!(messages
+                .iter()
+                .any(|m| m.session_id == "mvs_2" && m.model_id == "minimax-m4-max"));
+        }
+
+        let main_before = std::fs::read(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens) VALUES ('mvs_3', 'mavis', 'pi-agent', 'turn-3', 'minimax/MiniMax-M2.5', 1796888910000, 70, 3, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&db_path).unwrap(), main_before);
+        let refreshed = parse_all_messages_with_pricing(
+            home.path().to_str().unwrap(),
+            &["mcode".to_string()],
+            None,
+        );
+        assert_eq!(refreshed.len(), 3);
+        assert!(refreshed
+            .iter()
+            .any(|m| m.session_id == "mvs_3" && m.tokens.input == 70));
     }
 }
