@@ -51,6 +51,7 @@ Feature: 文档页的安装入口
     # 覆盖: tests/e2e/t9-acceptance.spec.ts「Docs 分开说明站点目录、CLI 扫描和发现入口」。
     Scenario: 文档页在现有语言下准确说明客户端支持
       When 访客以英文、简体中文或日文打开文档页
-      Then 文档页说明站点目录接受 63 个客户端、本仓 CLI 扫描其中 61 个
+      Then 文档页说明站点目录接受 67 个客户端、本仓 CLI 扫描其中 64 个
       And Orca、Paseo 和 Cindy 作为发现入口显示，用量计入底层客户端
-      And Mizar、Freehand 和 Mistral Vibe 仍列在支持的客户端中
+      And 客户端网格显示 70 项，包括 Raven、Raycast Agents、Alma、New API、Mizar、Freehand 和 Mistral Vibe
+      And 升级提示说明 Grok 历史用量去重回落时，先核实原设备的本地日志，再按需以 `tokens submit -c grok --replace` 指定受影响的起止日期

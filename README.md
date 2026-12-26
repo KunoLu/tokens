@@ -103,7 +103,7 @@ clear old credentials, and pin it to your site — runnable straight from the
 repo's public GitHub (pinned to a reviewed tag or commit, never a moving branch):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<your-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<your-domain>
 ```
 
 After onboarding, `enable-tokens-service.sh` (Linux) and
@@ -143,7 +143,9 @@ no need to rerun `pre-install-tokens.ps1`.
 **Refresh historical counts:** After upgrading, run `tokens submit` to
 automatically supersede corrected Antigravity, OpenCode, and Codex history. If a previous submission counted a Cindy copy of a Codex rollout twice, see
 the scoped replacement instructions below. The same command can correct
-WorkBuddy duplicate sessions or OpenCode full-day zeroing.
+WorkBuddy duplicate sessions or OpenCode full-day zeroing. If Grok counts drop
+after deduplication, check that the original device’s logs cover the affected
+dates before using `tokens submit -c grok --replace` with `--since` and `--until`.
 
 See [docs/deploy/tokens-cli-usage.en.md](./docs/deploy/tokens-cli-usage.en.md).
 
@@ -160,12 +162,16 @@ Production is a Node server plus a Postgres database, both yours:
   (OrbStack/Docker Compose reference copy)
 
 ## Supported clients
-The site catalog accepts 63 client types. This fork's CLI scans 61 of them.
-The site also accepts `artex` and `factory-cloud` submissions for upstream CLI compatibility.
+
+The site catalog accepts 67 client types. This fork's CLI scans 64 of them,
+including Raven, Raycast Agents, and Alma. The site also accepts `artex`,
+`factory-cloud`, and `new-api` submissions without scanning them locally.
+
 The docs page lists Orca, Paseo, and Cindy as discovery platforms. Their sessions
-count toward the underlying clients. Parser and
-pricing fixes are taken from upstream; this fork does not republish them as
-`27.x`.
+count toward the underlying clients. The CLI also discovers sessions from Lody
+isolated profiles and its Magpie gateway under `~/.lody`, `~/.lody-oss`, and
+`LODY_DATA_DIR`, attributing them to the underlying clients. Parser and pricing
+fixes are taken from upstream; this fork does not republish them as `27.x`.
 
 <details>
 <summary>Where each one stores its data</summary>

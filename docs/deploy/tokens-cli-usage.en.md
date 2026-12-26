@@ -143,10 +143,10 @@ Preview first: `--dry-run` (sh) or `-DryRun` (ps1) prints the install, logout, a
 
 ```bash
 # macOS / Linux (pinned ref, not a moving branch)
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.sh | bash -s -- https://<production-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<production-domain>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.1/pre-install-tokens.ps1) } -Site https://<production-domain>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.ps1) } -Site https://<production-domain>"
 ```
 
 The script URL points at an immutable ref (a tag or a pinned commit, never a branch). At release, `scripts/set-version.sh <version>` advances `PINNED_SCRIPTS_REF` in `web/src/lib/scriptsRef.ts` to the `v<version>` about to be created, and replaces the old ref in this manual and the READMEs. The order is fixed: set-version, commit, tag, deploy. It does not scan tags. Historical tags (`v27.0.0` / `v27.0.1`) do not contain the pre-install scripts, so a scan would 404. An emergency override is the `TOKENS_SCRIPTS_REF` env var. It accepts only `vX.Y.Z[-prerelease]` or a 40-character SHA; an invalid value falls back to the pin. The site build also copies the script to `https://<production-domain>/pre-install-tokens.sh` as an alternate download.
@@ -232,3 +232,15 @@ tokens submit --client codex --since 2026-12-01 --until 2026-12-03 --replace
 ```
 
 Dates are inclusive. **If a date in that window has no local Codex usage, replacement removes the device’s previously submitted Codex usage for that date.** Other clients, devices, and dates outside the window retain their history. For WorkBuddy or OpenCode corrections, select that client and the affected dates.
+
+If deduplication lowers historical Grok counts, check that the original device’s local logs cover every day you want to correct. If needed, run `tokens submit -c grok --replace` with the actual start and end dates. For example:
+
+```bash
+tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
+```
+
+### Local scanning and the site catalog
+
+The site catalog accepts 67 client types. This fork’s CLI scans 64 of them, including Raven, Raycast Agents, and Alma. The site accepts submissions for `artex`, `factory-cloud`, and `new-api` without scanning them locally.
+
+Run the CLI on the machine that hosts Lody to discover sessions from its isolated profiles and Magpie gateway under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR`. Usage counts toward the underlying clients rather than a separate Lody entry.
