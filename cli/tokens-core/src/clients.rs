@@ -962,11 +962,8 @@ define_clients!(
         parse_local: true,
         submit_default: true
     },
-    // MiniMax Code exposes authoritative per-call usage through
-    // `mcode exec --output-format stream-json`. Tokens captures those
-    // streams under its own headless root instead of scanning MiniMax Code's
-    // shared Desktop/Runtime session store, where the originating surface is
-    // not distinguishable.
+    // MiniMax Code headless captures and the local runtime SQLite store can
+    // describe the same call; the scanner prefers the matching runtime row.
     Mcode = 47 => {
         id: "mcode",
         display: "MiniMax Code",
@@ -1201,6 +1198,42 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    Raven = 61 => {
+        id: "raven",
+        display: "Raven",
+        logo: Some("https://tokens.ci/clients/client-raven.png"),
+        root: PathRoot::EnvVar {
+            var: "RAVEN_HOME",
+            fallback_relative: ".raven",
+        },
+        relative: "telemetry",
+        pattern: "usage-*.jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    RaycastAgents = 62 => {
+        id: "raycast-agents",
+        display: "Raycast Agents",
+        logo: Some("https://tokens.ci/clients/client-raycast-agents.png"),
+        root: PathRoot::Home,
+        relative: "Library/Application Support/com.raycast.agents",
+        pattern: "agents.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    Alma = 63 => {
+        id: "alma",
+        display: "Alma",
+        logo: Some("https://tokens.ci/clients/client-generic.svg"),
+        root: PathRoot::AppData,
+        relative: "alma/chat_threads.db",
+        pattern: "chat_threads.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1351,9 +1384,8 @@ mod tests {
 
     #[test]
     fn test_client_id_count() {
-        // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, Devin Cloud, Mizar, Freehand, and Vibe.
-        assert_eq!(ClientId::COUNT, 61);
+        // Only local CLI clients, not Web-only submission IDs or filter aliases.
+        assert_eq!(ClientId::COUNT, 64);
     }
 
     #[test]

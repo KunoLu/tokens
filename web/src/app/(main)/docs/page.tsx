@@ -42,9 +42,9 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-// These two catalog entries accept upstream submissions and have no fork scanner.
+// These three catalog entries accept upstream submissions and have no fork scanner.
 const CLI_CLIENT_COUNT = SUPPORTED_CLIENTS.filter(
-  (client) => client !== "artex" && client !== "factory-cloud",
+  (client) => client !== "artex" && client !== "factory-cloud" && client !== "new-api",
 ).length;
 
 /**

@@ -85,21 +85,33 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
-test("registers all 63 web clients while retaining historical source metadata", () => {
-  expect(SUPPORTED_CLIENTS).toHaveLength(63);
+test("registers all 67 web clients while retaining historical source metadata", () => {
+  expect(SUPPORTED_CLIENTS).toHaveLength(67);
   for (const client of ["mizar", "freehand", "vibe"] as const) {
     expect(SUPPORTED_CLIENTS).toContain(client);
     expect(validateSubmission(submissionAt(client, 1)).valid).toBe(true);
   }
   expect(SOURCE_DISPLAY_NAMES.artex).toBe("ARTEX");
   expect(SOURCE_COLORS.artex).toBe("#126A9B");
-  expect(SOURCE_LOGOS.artex).toBe("/clients/client-generic.svg");
+  expect(SOURCE_LOGOS.artex).toBe("/clients/client-artex.png");
+  expect(SOURCE_COLORS.mizar).toBe("#7C3AED");
   expect(SOURCE_DISPLAY_NAMES["factory-cloud"]).toBe("Factory Cloud");
   expect(SOURCE_COLORS["factory-cloud"]).toBe("#1F1D1C");
   expect(SOURCE_LOGOS["factory-cloud"]).toBe("/clients/client-droid.png");
   expect(SOURCE_DISPLAY_NAMES["devin-cloud"]).toBe("Devin Cloud");
   expect(SOURCE_COLORS["devin-cloud"]).toBe("#334155");
   expect(SOURCE_LOGOS["devin-cloud"]).toBe("/clients/client-devin.jpg");
+});
+
+test.each([
+  ["raven", "Raven", "/clients/client-raven.png"],
+  ["raycast-agents", "Raycast Agents", "/clients/client-raycast-agents.png"],
+  ["alma", "Alma", "/clients/client-generic.svg"],
+  ["new-api", "New API", "/clients/client-generic.svg"],
+] as const)("lists %s with its deployment-served icon", (client, name, logo) => {
+  expect(SUPPORTED_CLIENTS).toContain(client);
+  expect(SOURCE_DISPLAY_NAMES[client]).toBe(name);
+  expect(SOURCE_LOGOS[client]).toBe(logo);
 });
 
 describe("per-client parser revision caps", () => {
@@ -133,6 +145,10 @@ describe("per-client parser revision caps", () => {
     ["qoder", 1],
     ["kwwk", 1],
     ["trae-cli", 1],
+    ["raven", 1],
+    ["raycast-agents", 1],
+    ["alma", 1],
+    ["new-api", 1],
     ["artex", 1],
     ["factory-cloud", 1],
     ["devin-cloud", 1],

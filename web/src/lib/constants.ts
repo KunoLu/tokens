@@ -87,6 +87,10 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   mizar: "Mizar",
   freehand: "Freehand",
   vibe: "Mistral Vibe",
+  raven: "Raven",
+  "raycast-agents": "Raycast Agents",
+  alma: "Alma",
+  "new-api": "New API",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -165,11 +169,15 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   hindsight: `${GITHUB_CDN_BASE}/client-hindsight.png`,
   "craft-agent": `${GITHUB_CDN_BASE}/client-craft-agent.png`,
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
-  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  artex: `${GITHUB_CDN_BASE}/client-artex.png`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
   vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  raven: `${GITHUB_CDN_BASE}/client-raven.png`,
+  "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
+  alma: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  "new-api": `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -238,17 +246,22 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   mizar: "#7C3AED",
   freehand: "#FF8A2A",
   vibe: "#FA520F",
+  raven: "#7C3AED",
+  "raycast-agents": "#E63946",
+  alma: "#6D5EF6",
+  "new-api": "#0E7490",
 };
 
 /**
  * Every client supported by the web catalog, in display order.
  *
- * 63 entries covering the Web client catalog, excluding
+ * 67 entries covering the Web client catalog, excluding
  * the two filter-only aliases (`synthetic`, `9router`) that have no scan path
  * of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
  */
 export const SUPPORTED_CLIENTS: readonly ClientType[] = [
+  "alma",
   "amp",
   "antigravity",
   "antigravity-cli",
@@ -293,6 +306,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "micode",
   "mizar",
   "mux",
+  "new-api",
   "omp",
   "openclaw",
   "opencode",
@@ -301,6 +315,8 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "prime-agent",
   "qoder",
   "qwen",
+  "raven",
+  "raycast-agents",
   "reasonix",
   "roocode",
   "senpi",

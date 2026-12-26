@@ -2,6 +2,7 @@
 //!
 //! Each client has its own parser that converts to a unified message format.
 
+pub mod alma;
 pub mod amp;
 pub mod antigravity;
 pub mod antigravity_cli;
@@ -56,6 +57,8 @@ pub mod pi;
 pub mod prime_agent;
 pub mod qoder;
 pub mod qwen;
+pub mod raven;
+pub(crate) mod raycast_agents;
 pub mod reasonix;
 pub mod roocode;
 pub mod senpi;
