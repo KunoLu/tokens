@@ -15014,6 +15014,52 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn cindy_pi_subagents_add_independent_usage_without_recounting_the_parent() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+        let app_data = std::path::PathBuf::from(
+            crate::clients::PathRoot::AppData.resolve_with_env_strategy(home, false),
+        );
+        let parent = r#"{"type":"message","id":"parent","timestamp":"2026-12-09T10:00:00.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-6","usage":{"input":10}}}"#;
+        let child = r#"{"type":"message","id":"child","timestamp":"2026-12-09T10:00:01.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-6","usage":{"input":20}}}"#;
+        let other_child = r#"{"type":"message","id":"other","timestamp":"2026-12-09T10:00:01.000Z","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-6","usage":{"input":30}}}"#;
+        for (id, relative, messages) in [
+            (
+                "main",
+                "CindyGlobal/pi-agent-home/sessions/main.jsonl",
+                parent.to_string(),
+            ),
+            (
+                "child",
+                "CindyGlobal/pi-agent-home/runtime/pi-subagent-runs/main/run/sessions/child.jsonl",
+                format!("{parent}\n{child}"),
+            ),
+            (
+                "other",
+                "Cindy/pi-agent-home/runtime/pi-subagent-runs/main/run/sessions/child.jsonl",
+                other_child.to_string(),
+            ),
+        ] {
+            let path = app_data.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let header = format!(
+                r#"{{"type":"session","id":"{id}","timestamp":"2026-12-09T10:00:00.000Z"}}"#
+            );
+            std::fs::write(path, format!("{header}\n{messages}\n")).unwrap();
+        }
+
+        for _ in 0..2 {
+            let messages = parse_all_messages_with_pricing(home, &["pi".into()], None);
+            let mut input: Vec<_> = messages.iter().map(|row| row.tokens.input).collect();
+            input.sort_unstable();
+            assert_eq!(input, [10, 20, 30]);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn test_parse_all_messages_counts_turn_copied_across_cindy_accounts_once() {
         let cache_home = tempfile::TempDir::new().unwrap();
         let source_home = tempfile::TempDir::new().unwrap();
@@ -15093,7 +15139,9 @@ mod tests {
             .unwrap();
         }
 
-        let cindy = std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home/sessions");
+        let cindy_home = std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home");
+        let cindy = cindy_home.join("sessions");
+        env.set("CODEX_HOME", &cindy_home);
         let extra = source_home.path().join("custom-sessions");
         std::fs::create_dir_all(&extra).unwrap();
         let independent_id = "01a24335-1f97-7f11-8275-c5504d66cebf";
