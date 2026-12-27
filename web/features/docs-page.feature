@@ -25,6 +25,14 @@ Feature: 文档页的安装入口
       Then Linux 与 Windows 的命令列表分别包含常驻/定时自动化脚本命令，且从本站地址下载执行
       And 说明写明这些脚本只配置常驻提交与站点指向，不替代登录
 
+    # 覆盖: tests/e2e/t9-acceptance.spec.ts「Docs 三语 Windows 标签页说明内置自动提交诊断」。
+    Scenario: 三语 Windows 标签页说明内置自动提交诊断
+      Given 访客以英文、简体中文或日文打开文档页
+      When 访客切换到 Windows 标签页
+      Then 文档区分本站计划任务脚本与 CLI 内置自动提交
+      And 写明内置任务使用无控制台窗口的 tokensw.exe，运行时提升至正常进程优先级
+      And 提示使用 tokens status 或 tokens autosubmit status 查看内置自动提交状态
+
   Rule: 文档页说明当前登录和私密模式
 
     Scenario: 安装说明提醒先在网站登录再授权

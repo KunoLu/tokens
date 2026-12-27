@@ -128,10 +128,10 @@ tokens import claude-stats-cache --upload
 
 ```bash
 # macOS / Linux（钉住 commit，不跟随分支漂移）
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<线上域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<线上域名>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.ps1) } -Site https://<线上域名>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.ps1) } -Site https://<线上域名>"
 ```
 
 脚本 URL 指向不可变 ref（tag 或钉版 commit，永不跟随分支）。发版时 `scripts/set-version.sh <version>` 会先把 `web/src/lib/scriptsRef.ts` 的 `PINNED_SCRIPTS_REF` 推进为即将创建的 `v<version>`，并同步替换本手册与 README 的旧 ref——顺序固定为 set-version → commit → tag → deploy。不做 tag 扫描：历史 tag（v27.0.0/v27.0.1）不含 pre-install 脚本，扫到就是 404。部署侧紧急覆盖可用 `TOKENS_SCRIPTS_REF` env（只接受 `vX.Y.Z[-prerelease]` 或 40 位 SHA，非法值回退钉版）。脚本也会被站点 build 复制到 `https://<线上域名>/pre-install-tokens.sh` 作为备选下载路径。
@@ -167,6 +167,8 @@ iex "& { $(irm https://<线上域名>/register-tokens-submit-task.ps1) } -Site h
 ```
 
 两个脚本都只配置常驻提交与站点指向：不登录、不 logout，凭据直接复用。Linux 上 `tokens serve` 与常驻服务二选一，别同时跑。卸载：Linux `systemctl --user disable --now tokens`；Windows 重跑脚本加 `-Remove`。
+
+**诊断 CLI 内置自动提交：** `tokens status` 显示摘要，`tokens autosubmit status` 显示详情，包括上次成功时间和记录的错误。任务已启用且距上次成功超过两个配置周期时，会标记为 `overdue`（逾期）。Windows 内置计划任务通过 `tokensw.exe` 运行，不弹控制台窗口。若任务计划程序以低于正常的优先级启动，CLI 会在运行时自行提升到正常进程优先级。这适用于 CLI 内置任务，不是上面本站 PowerShell runner 的行为。要检查本站脚本的任务，请查看任务计划程序历史和本站榜单。
 
 ---
 
@@ -228,4 +230,6 @@ tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
 
 站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。`artex`、`factory-cloud` 与 `new-api` 仅由站点接受，本仓 CLI 不扫描。
 
-CLI 会从 `~/.lody`、`~/.lody-oss` 和 `LODY_DATA_DIR` 发现 Lody 隔离配置及 Magpie 网关会话。请在运行 Lody 的设备上扫描；会话用量计入底层客户端，不单独计为 Lody。
+CLI 会从 `~/.lody`、`~/.lody-oss` 和 `LODY_DATA_DIR` 发现 [Lody](https://github.com/LodyAI/Lody) 隔离配置及 Magpie 网关会话。请在运行 Lody 的设备上扫描；会话用量计入底层客户端，不单独计为 Lody。
+
+请在运行 Cindy 的设备上扫描本地 Claude Code、Codex CLI 和 Pi 会话。CLI 会读取 Cindy 应用数据目录下的 `pi-agent-home/sessions`，也会扫描 `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions` 中的 Pi 子代理会话。当 Cindy 代理的 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 指向 Cindy 托管目录时，Tokens 仍会扫描对应的默认目录 `~/.claude` 或 `~/.codex`。空白的 `CODEX_HOME` 回退到 `~/.codex`。

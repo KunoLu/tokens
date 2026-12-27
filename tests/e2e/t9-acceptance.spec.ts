@@ -133,6 +133,23 @@ test("Docs 页安装入口指向本站", async ({ page, baseURL }) => {
   expect(html).not.toContain("Five commands cover the whole workflow.");
 });
 
+test("Docs 三语 Windows 标签页说明内置自动提交诊断", async ({ page }) => {
+  for (const [path, siteTask, builtIn, windowless, priority] of [
+    ["/docs", /This site's Scheduled Task script.*TOKENS_API_URL/, /CLI’s built-in autosubmit/, /without a console window/, /normal priority/],
+    ["/zh-CN/docs", /本站计划任务脚本.*TOKENS_API_URL/, /CLI 内置自动提交/, /不弹出控制台窗口/, /正常进程优先级/],
+    ["/ja/docs", /このサイトのタスク設定スクリプト.*TOKENS_API_URL/, /CLI 組み込みの自動送信/, /コンソールウィンドウを開かず/, /プロセスの優先度を通常に/],
+  ] as const) {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await page.getByRole("tab", { name: "Windows", exact: true }).click();
+    const note = page.getByRole("tabpanel").getByText(builtIn).filter({ hasText: "tokensw.exe" });
+    await expect(note).toBeVisible();
+    for (const text of [siteTask, windowless, priority, /tokens status.*tokens autosubmit status/]) {
+      await expect(note).toContainText(text);
+    }
+  }
+});
+
 for (const platform of ["Linux", "Windows"] as const) {
   test(`Docs 拒绝 ${platform} 后台命令上报到错误地址`, async ({ page, baseURL }) => {
     const origin = await openDocsOnConfiguredOrigin(page, baseURL);

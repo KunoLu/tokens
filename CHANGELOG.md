@@ -5,6 +5,24 @@
 This file records tags published by this repository. The version line is `1.x`.
 Tags such as `v27.x` belong to upstream `missuo/tokens` and are not releases of this fork.
 
+## [1.1.3] - 2026-12-27
+
+### Added
+
+- Scan Cindy’s Pi subagent sessions and attribute usage to Pi alongside the parent sessions (upstream v27.5.6).
+- Show built-in autosubmit diagnostics in `tokens status`, including a Windows Task Scheduler hint. Both `tokens status` and `tokens autosubmit status` flag an enabled job as `overdue` when its last successful run was more than two configured intervals ago.
+
+### Fixed
+
+- Keep scanning `~/.claude` and `~/.codex` when a Cindy agent’s environment points to its managed accounts. Treat a blank `CODEX_HOME` as unset when scanning archived Codex sessions.
+- Limit `tokens status` process detection to five seconds. On Windows, built-in autosubmit runs without opening a console window via `tokensw.exe` and raises below-normal process priority to normal at run time.
+
+### Changed
+
+- Link to [Lody’s repository](https://github.com/LodyAI/Lody), document Cindy discovery and autosubmit in both CLI guides and READMEs, and clarify the Windows setup on `/docs` without changing the self-hosted scripts.
+- No new SQL migrations. The local `CACHE_FORMAT_VERSION` remains 9.
+- This repository’s manifest versions (Cargo workspace and `packages/cli*`) and pinned script refs advance to `1.1.3` and `v1.1.3`, respectively. This repository publishes tags only, with no GitHub Releases. `/install.sh` still installs the latest upstream `missuo/tokens` release binary (v27.5.6 when preparing this tag).
+
 ## [1.1.2] - 2026-12-26
 
 ### Added

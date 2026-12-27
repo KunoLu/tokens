@@ -4,6 +4,24 @@
 
 本文件只记录本仓库发布的 tag。版本线是 `1.x`。`v27.x` 属于上游 `missuo/tokens`，不是本 fork 的发布版本。
 
+## [1.1.3] - 2026-12-27
+
+### 新增
+
+- 扫描 Cindy 的 Pi 子代理会话，与父会话用量一并计入 Pi（上游 v27.5.6）。
+- `tokens status` 显示内置自动提交诊断，含 Windows 任务计划程序提示。内置自动提交启用后，若距上次成功超过两个配置周期，`tokens status` 与 `tokens autosubmit status` 均会标记 `overdue`（逾期）。
+
+### 修复
+
+- Cindy 代理的环境变量指向托管账户时，仍扫描 `~/.claude` 与 `~/.codex`。扫描归档 Codex 会话时，将空白的 `CODEX_HOME` 视为未设置。
+- `tokens status` 的进程探测最多等待五秒。Windows 内置自动提交由 `tokensw.exe` 无控制台窗口运行，低于正常的进程优先级会在运行时提升至正常。
+
+### 变更
+
+- 更新 [Lody 仓库](https://github.com/LodyAI/Lody) 链接，双语 README 和 CLI 手册补充 Cindy 发现与自动提交说明，`/docs` 补充 Windows 提示，不改变自托管脚本。
+- 无新增 SQL 迁移；本地 `CACHE_FORMAT_VERSION` 维持 9。
+- 本仓清单版本（Cargo workspace 与 `packages/cli*`）和钉版脚本 ref 分别推进到 `1.1.3` 与 `v1.1.3`。本仓只发布 tag，没有 GitHub Release；`/install.sh` 仍安装上游 `missuo/tokens` 最新发行版二进制（准备本次 tag 时为 v27.5.6）。
+
 ## [1.1.2] - 2026-12-26
 
 ### 新增
