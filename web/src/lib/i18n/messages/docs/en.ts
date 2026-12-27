@@ -14,7 +14,7 @@ const messages = {
   macosNote: "keeps submitting in the foreground, honoring your shell's TOKENS_API_URL — this site's origin ({site}). A background service would not see the shell alias — give it its own TOKENS_API_URL if you run one.",
   cliGuideLink: "See the CLI guide",
   linuxNote: "runs the submitter in the foreground. For a background service run the setup command above instead — not both. The script only wires the service and site; it doesn't sign you in.",
-  windowsNote: "The pre-install script installs the CLI globally via npm. The Scheduled Task script only wires the task and site — it doesn't sign you in, and the task doesn't load your PowerShell profile, so TOKENS_API_URL is set inside it.",
+  windowsNote: "The pre-install script installs the CLI globally via npm. This site's Scheduled Task script sets TOKENS_API_URL without loading your PowerShell profile or signing you in. Separately, the CLI’s built-in autosubmit uses tokensw.exe to run without a console window and raises the process to normal priority if needed. Check built-in autosubmit with tokens status or tokens autosubmit status.",
   reloadNote: {
     posix: "After pre-install, reopen the terminal (or `source` your rc file) so the alias takes effect — then run the login command above.",
     windows: "After pre-install, reopen PowerShell (or run `. $PROFILE`) so the function takes effect — then run the login command above.",

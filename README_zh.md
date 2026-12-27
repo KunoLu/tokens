@@ -79,10 +79,12 @@ TOKENS_API_URL=https://<你的域名> tokens login --private   # 可选：隐藏
 每条命令都要带 `TOKENS_API_URL`（或在当前 shell 里 export 一次）——CLI 默认指向上游站，凭据也不记自己属于哪个站。仓库根目录还提供 `pre-install-tokens.sh` / `pre-install-tokens.ps1` 一键预安装脚本：装 CLI、清旧凭据、把默认指向固定到你的站。可直接从本仓库的 GitHub 公开地址远程执行（钉住审过的 tag 或 commit，不跟随分支漂移）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<你的域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<你的域名>
 ```
 
 预装完成后，`enable-tokens-service.sh`（Linux）与 `register-tokens-submit-task.ps1`（Windows）可配置常驻自动提交——由你部署的站点提供下载，docs 页有现成命令，详见手册。
+
+CLI 内置自动提交可用 `tokens status` 查看摘要，用 `tokens autosubmit status` 查看详情。任务已启用且距上次成功超过两个配置周期时，会标记为 `overdue`（逾期）。在 Windows 上，内置计划任务使用 `tokensw.exe`，不弹出控制台窗口；自动提交进程若低于正常优先级，会在运行时提升至正常优先级。这与上面的自托管 PowerShell 计划任务脚本是两种方式。
 
 ### 升级 CLI
 
@@ -126,7 +128,7 @@ npm i -g tokens-cli@latest
 
 站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。站点也接受 `artex`、`factory-cloud` 与 `new-api` 的用量，但本仓 CLI 不在本机扫描这三种客户端。
 
-文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。CLI 也会在 `~/.lody`、`~/.lody-oss` 与 `LODY_DATA_DIR` 下发现 Lody 隔离配置和 Magpie 网关中的会话，按底层客户端归属。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
+文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。CLI 也会在 `~/.lody`、`~/.lody-oss` 与 `LODY_DATA_DIR` 下发现 [Lody](https://github.com/LodyAI/Lody) 隔离配置和 Magpie 网关中的会话，按底层客户端归属。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
 
 <details>
 <summary>各客户端的数据存放位置</summary>
@@ -198,7 +200,7 @@ Amp 导出仅包含主代理请求，不含子代理（`Task`）请求，也不�
 
 ### Cindy 会话和 Codex 路由
 
-请在 Cindy 所在机器运行 Tokens，以发现其本地 Claude Code、Codex CLI 和 Pi 会话。如果通过 Magpie 使用 Codex，Tokens 可依据本地 `~/.config/magpie/usage.jsonl` 将路由请求归到实际模型和定价档位。响应 ID 留在本机。
+请在 Cindy 所在机器运行 Tokens，以发现其本地 Claude Code、Codex CLI 和 Pi 会话。扫描范围包括 Cindy 应用数据目录下的 `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions`，即 Pi 子代理会话。Cindy 代理运行 Tokens 时，如果 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 指向 Cindy 托管目录，该变量不会替代对 `~/.claude` 或 `~/.codex` 的扫描。如果通过 Magpie 使用 Codex，Tokens 可依据本地 `~/.config/magpie/usage.jsonl` 将路由请求归到实际模型和定价档位。响应 ID 留在本机。
 
 ### 导入历史用量
 

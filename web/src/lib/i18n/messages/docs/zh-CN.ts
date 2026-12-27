@@ -14,7 +14,7 @@ const messages = {
   macosNote: "在前台持续提交，遵循当前 shell 的 TOKENS_API_URL——它就是本站源地址（当前为 {site}）。常驻后台服务读不到 shell 的 alias——要常驻请在服务环境里单独设 TOKENS_API_URL。",
   cliGuideLink: "见 CLI 手册",
   linuxNote: "在前台运行提交程序。要常驻后台就跑上面的配置脚本——与 serve 二选一，别同时跑。脚本只配置服务与站点指向，不替你登录。",
-  windowsNote: "预安装脚本已通过 npm 全局安装 CLI。计划任务脚本只配置任务与站点指向，不替你登录；任务不加载 PowerShell profile，TOKENS_API_URL 已写在任务里。",
+  windowsNote: "预安装脚本通过 npm 全局安装 CLI。本站计划任务脚本不加载 PowerShell profile，直接设置 TOKENS_API_URL，也不替你登录。CLI 内置自动提交则使用 tokensw.exe，不弹出控制台窗口，必要时在运行中提升到正常进程优先级。用 tokens status 或 tokens autosubmit status 查看内置自动提交状态。",
   reloadNote: {
     posix: "预安装完成后请重开终端（或 source 一下你的 rc 文件），让 alias 生效，再执行上面的登录命令。",
     windows: "预安装完成后请重开 PowerShell（或执行 `. $PROFILE`），让 function 生效，再执行上面的登录命令。",

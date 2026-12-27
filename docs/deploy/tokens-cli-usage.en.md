@@ -143,10 +143,10 @@ Preview first: `--dry-run` (sh) or `-DryRun` (ps1) prints the install, logout, a
 
 ```bash
 # macOS / Linux (pinned ref, not a moving branch)
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<production-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<production-domain>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.ps1) } -Site https://<production-domain>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.ps1) } -Site https://<production-domain>"
 ```
 
 The script URL points at an immutable ref (a tag or a pinned commit, never a branch). At release, `scripts/set-version.sh <version>` advances `PINNED_SCRIPTS_REF` in `web/src/lib/scriptsRef.ts` to the `v<version>` about to be created, and replaces the old ref in this manual and the READMEs. The order is fixed: set-version, commit, tag, deploy. It does not scan tags. Historical tags (`v27.0.0` / `v27.0.1`) do not contain the pre-install scripts, so a scan would 404. An emergency override is the `TOKENS_SCRIPTS_REF` env var. It accepts only `vX.Y.Z[-prerelease]` or a 40-character SHA; an invalid value falls back to the pin. The site build also copies the script to `https://<production-domain>/pre-install-tokens.sh` as an alternate download.
@@ -182,6 +182,8 @@ iex "& { $(irm https://<production-domain>/register-tokens-submit-task.ps1) } -S
 ```
 
 Both scripts only configure resident submit and the site URL. They do not log in or log out. Existing credentials are reused. On Linux, do not run `tokens serve` and the resident service together. Uninstall: Linux `systemctl --user disable --now tokens`; Windows, rerun the script with `-Remove`.
+
+**Diagnosing built-in autosubmit:** `tokens status` shows a summary and `tokens autosubmit status` shows details, including the last successful run and any recorded error. An enabled job is marked `overdue` when its last successful run was more than two configured intervals ago. On Windows, the built-in task uses `tokensw.exe` to run without popping up a console window. If the scheduler starts it below normal priority, the CLI raises its own process to normal priority at run time. This applies to the CLI’s built-in task, not the site-specific PowerShell runner above. For that runner, check its Task Scheduler history and the site’s leaderboard.
 
 ---
 
@@ -243,4 +245,6 @@ tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
 
 The site catalog accepts 67 client types. This fork’s CLI scans 64 of them, including Raven, Raycast Agents, and Alma. The site accepts submissions for `artex`, `factory-cloud`, and `new-api` without scanning them locally.
 
-Run the CLI on the machine that hosts Lody to discover sessions from its isolated profiles and Magpie gateway under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR`. Usage counts toward the underlying clients rather than a separate Lody entry.
+Run the CLI on the machine that hosts [Lody](https://github.com/LodyAI/Lody) to discover sessions from its isolated profiles and Magpie gateway under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR`. Usage counts toward the underlying clients rather than a separate Lody entry.
+
+Run the CLI on the machine that hosts Cindy to discover its local Claude Code, Codex CLI and Pi sessions. Under Cindy’s app data, the CLI scans both `pi-agent-home/sessions` and Pi subagents in `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions`. If a Cindy agent sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to a Cindy-managed directory, Tokens still scans the corresponding default `~/.claude` or `~/.codex` directory. A blank `CODEX_HOME` falls back to `~/.codex`.

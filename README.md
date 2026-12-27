@@ -103,12 +103,19 @@ clear old credentials, and pin it to your site — runnable straight from the
 repo's public GitHub (pinned to a reviewed tag or commit, never a moving branch):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.2/pre-install-tokens.sh | bash -s -- https://<your-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<your-domain>
 ```
 
 After onboarding, `enable-tokens-service.sh` (Linux) and
 `register-tokens-submit-task.ps1` (Windows) set up resident auto-submission —
 your deployed site serves them; the docs page shows the exact commands.
+
+For the CLI’s built-in autosubmit, run `tokens status` for a summary or
+`tokens autosubmit status` for details. An enabled job is marked `overdue` when
+its last successful run was more than two configured intervals ago. On Windows,
+the built-in scheduled task uses `tokensw.exe` without opening a console window.
+The CLI raises a below-normal autosubmit process to normal priority at run time.
+This is separate from the self-hosted PowerShell task script above.
 
 ### Upgrade the CLI
 
@@ -168,10 +175,11 @@ including Raven, Raycast Agents, and Alma. The site also accepts `artex`,
 `factory-cloud`, and `new-api` submissions without scanning them locally.
 
 The docs page lists Orca, Paseo, and Cindy as discovery platforms. Their sessions
-count toward the underlying clients. The CLI also discovers sessions from Lody
-isolated profiles and its Magpie gateway under `~/.lody`, `~/.lody-oss`, and
-`LODY_DATA_DIR`, attributing them to the underlying clients. Parser and pricing
-fixes are taken from upstream; this fork does not republish them as `27.x`.
+count toward the underlying clients. The CLI also discovers sessions from
+[Lody](https://github.com/LodyAI/Lody) isolated profiles and its Magpie gateway
+under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR`, attributing them to the
+underlying clients. Parser and pricing fixes are taken from upstream; this fork
+does not republish them as `27.x`.
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -291,7 +299,11 @@ threads in this case; it cannot recover undiscovered threads.
 ### Cindy sessions and Codex routes
 
 Run Tokens on the machine that hosts Cindy to discover local Claude Code, Codex CLI,
-and Pi sessions. If you run Codex through Magpie, Tokens can use the local
+and Pi sessions, including Pi subagents in
+`pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions` under Cindy’s app data.
+When a Cindy agent runs Tokens, its `CLAUDE_CONFIG_DIR` or `CODEX_HOME` pointing to
+a Cindy-managed directory does not replace the scan of `~/.claude` or `~/.codex`,
+respectively. If you run Codex through Magpie, Tokens can use the local
 `~/.config/magpie/usage.jsonl` ledger to attribute routed requests to the served
 model and pricing tier. Response IDs stay on your machine.
 

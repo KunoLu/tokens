@@ -103,10 +103,10 @@ struct SchedulerSpec {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StatusOutput {
-    enabled: bool,
-    interval_minutes: u64,
-    scheduler: Option<String>,
+pub(crate) struct StatusOutput {
+    pub(crate) enabled: bool,
+    pub(crate) interval_minutes: u64,
+    pub(crate) scheduler: Option<String>,
     clients: Vec<String>,
     since: Option<String>,
     until: Option<String>,
@@ -115,8 +115,9 @@ struct StatusOutput {
     yesterday: bool,
     week: bool,
     month: bool,
-    last_run_at_ms: Option<i64>,
-    last_error: Option<String>,
+    pub(crate) last_run_at_ms: Option<i64>,
+    pub(crate) overdue: bool,
+    pub(crate) last_error: Option<String>,
 }
 
 pub fn enable(args: AutosubmitEnableArgs) -> Result<()> {
@@ -160,10 +161,11 @@ pub fn enable(args: AutosubmitEnableArgs) -> Result<()> {
 
 pub fn status(json: bool) -> Result<()> {
     let autosubmit = crate::settings::Settings::load().autosubmit;
+    let now_ms = chrono::Utc::now().timestamp_millis();
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&status_output(&autosubmit))?
+            serde_json::to_string_pretty(&status_output(&autosubmit, now_ms))?
         );
         return Ok(());
     }
@@ -201,14 +203,17 @@ pub fn status(json: bool) -> Result<()> {
     } else {
         println!("{}", t!("commands.autosubmit.isDisabled"));
     }
-    if let Some(last_run_at_ms) = autosubmit.last_run_at_ms {
+    if autosubmit.enabled || autosubmit.last_run_at_ms.is_some() {
         println!(
             "{}",
             tr!(
                 "commands.autosubmit.lastRun",
-                timestamp = format_timestamp_ms(last_run_at_ms)
+                timestamp = last_run_text(autosubmit.last_run_at_ms)
             )
         );
+    }
+    if is_overdue(&autosubmit, now_ms) {
+        println!("{}", t!("commands.autosubmit.overdue"));
     }
     if let Some(error) = autosubmit.last_error {
         println!("{}", tr!("commands.autosubmit.lastError", error = error));
@@ -318,7 +323,24 @@ pub fn try_acquire_run_lock() -> Result<Option<AutosubmitRunLock>> {
     }
 }
 
-fn status_output(settings: &AutosubmitSettings) -> StatusOutput {
+pub(crate) fn last_run_text(last_run_at_ms: Option<i64>) -> String {
+    last_run_at_ms.map_or_else(
+        || t!("commands.autosubmit.never").to_string(),
+        format_timestamp_ms,
+    )
+}
+
+fn is_overdue(settings: &AutosubmitSettings, now_ms: i64) -> bool {
+    let two_intervals_ms = i64::try_from(settings.interval_minutes)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(120_000);
+    settings.enabled
+        && settings
+            .last_run_at_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) > two_intervals_ms)
+}
+
+pub(crate) fn status_output(settings: &AutosubmitSettings, now_ms: i64) -> StatusOutput {
     StatusOutput {
         enabled: settings.enabled,
         interval_minutes: settings.interval_minutes,
@@ -332,6 +354,7 @@ fn status_output(settings: &AutosubmitSettings) -> StatusOutput {
         week: settings.week,
         month: settings.month,
         last_run_at_ms: settings.last_run_at_ms,
+        overdue: is_overdue(settings, now_ms),
         last_error: settings.last_error.clone(),
     }
 }
@@ -1195,5 +1218,75 @@ mod tests {
             run_decision(&monthly, next_run_at_ms - 1_000, true),
             AutosubmitRunDecision::Due { wait_ms: 0 }
         );
+    }
+
+    #[test]
+    fn relative_date_autosubmit_waits_for_the_due_tick_across_midnight() {
+        let midnight = chrono::DateTime::parse_from_rfc3339("2026-12-27T00:00:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let base = AutosubmitSettings {
+            enabled: true,
+            interval_minutes: 30,
+            last_run_at_ms: Some(midnight - 30 * 60_000),
+            ..AutosubmitSettings::default()
+        };
+        for settings in [
+            AutosubmitSettings {
+                today: true,
+                ..base.clone()
+            },
+            AutosubmitSettings {
+                yesterday: true,
+                ..base.clone()
+            },
+            AutosubmitSettings {
+                week: true,
+                ..base.clone()
+            },
+            AutosubmitSettings {
+                month: true,
+                ..base
+            },
+        ] {
+            assert_eq!(
+                run_decision(&settings, midnight - 1_000, false),
+                AutosubmitRunDecision::Due { wait_ms: 1_000 }
+            );
+            assert_eq!(
+                run_decision(&settings, midnight, false),
+                AutosubmitRunDecision::Due { wait_ms: 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn overdue_past_two_intervals_since_the_last_success() {
+        let last = 1_700_000_000_000_i64;
+        let two_intervals_later = last + 2 * 45 * 60_000;
+        let mut settings = AutosubmitSettings {
+            enabled: true,
+            interval_minutes: 45,
+            last_run_at_ms: Some(last),
+            ..AutosubmitSettings::default()
+        };
+        let overdue = |settings: &AutosubmitSettings, now| {
+            serde_json::to_value(status_output(settings, now)).unwrap()["overdue"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!overdue(&settings, two_intervals_later));
+        assert!(overdue(&settings, two_intervals_later + 1));
+        assert!(!overdue(&settings, last - 1));
+
+        settings.interval_minutes = u64::MAX;
+        assert!(!overdue(&settings, two_intervals_later + 1));
+        settings.interval_minutes = 45;
+
+        settings.last_run_at_ms = None;
+        assert!(!overdue(&settings, two_intervals_later + 1));
+        settings.last_run_at_ms = Some(last);
+        settings.enabled = false;
+        assert!(!overdue(&settings, two_intervals_later + 1));
     }
 }
