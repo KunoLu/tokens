@@ -50,8 +50,8 @@ const CLI_CLIENT_COUNT = SUPPORTED_CLIENTS.filter(
 /**
  * What the Supported clients grid renders.
  *
- * Scanned clients plus agent platforms whose native provider sessions are
- * discovered by the scanner. Their usage stays attributed to those providers.
+ * The web catalog plus discovery platforms. Discovered sessions stay
+ * attributed to their underlying clients.
  */
 const CLIENT_GRID: ReadonlyArray<{ id: string; name: string; logo: string }> = [
   ...SUPPORTED_CLIENTS.map((client) => ({
@@ -413,6 +413,7 @@ export default async function DocsPage() {
               {t("docs.clientsDetected", {
                 web: SUPPORTED_CLIENTS.length,
                 cli: CLI_CLIENT_COUNT,
+                grid: CLIENT_GRID.length,
               })}
             </p>
 
@@ -424,9 +425,7 @@ export default async function DocsPage() {
               {t("docs.cindyUsage")}
             </p>
 
-            {/* A plain responsive grid rather than a table: these are names,
-                not tabular data, and at 39 entries a table would force either
-                a very long single column or horizontal scrolling on a phone. */}
+            {/* A grid keeps the catalog from needing horizontal scrolling on phones. */}
             <ul className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-3 lg:grid-cols-4">
               {CLIENT_GRID.map(({ id, name, logo }) => (
                 <li key={id} className="flex min-w-0 items-center gap-2.5">

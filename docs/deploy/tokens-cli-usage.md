@@ -128,10 +128,10 @@ tokens import claude-stats-cache --upload
 
 ```bash
 # macOS / Linux（钉住 commit，不跟随分支漂移）
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<线上域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.sh | bash -s -- https://<线上域名>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.ps1) } -Site https://<线上域名>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.ps1) } -Site https://<线上域名>"
 ```
 
 脚本 URL 指向不可变 ref（tag 或钉版 commit，永不跟随分支）。发版时 `scripts/set-version.sh <version>` 会先把 `web/src/lib/scriptsRef.ts` 的 `PINNED_SCRIPTS_REF` 推进为即将创建的 `v<version>`，并同步替换本手册与 README 的旧 ref——顺序固定为 set-version → commit → tag → deploy。不做 tag 扫描：历史 tag（v27.0.0/v27.0.1）不含 pre-install 脚本，扫到就是 404。部署侧紧急覆盖可用 `TOKENS_SCRIPTS_REF` env（只接受 `vX.Y.Z[-prerelease]` 或 40 位 SHA，非法值回退钉版）。脚本也会被站点 build 复制到 `https://<线上域名>/pre-install-tokens.sh` 作为备选下载路径。
@@ -210,7 +210,7 @@ npm i -g tokens-cli@latest
 tokens submit
 ```
 
-常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项。同一解析修订号下，如果普通重提交的用量更少，服务端会保留原记录。
+常规运行 `tokens submit` 即可自动覆盖 Antigravity、OpenCode 与 Codex 的历史修正项。Antigravity CLI 对分叉会话共享响应去重后，使用提交来源修订 3。同一解析修订号下，如果普通重提交的用量更少，服务端会保留原记录。模型缺少定价、用量按 `$0.00` 计费时，`tokens submit` 会发出警告，但仍会提交用量。
 
 若之前提交的 Codex 用量重复计入了 Cindy 副本，请先检查本机日志覆盖要纠正的每一天，再从原设备按客户端和日期替换。例如：
 
@@ -228,8 +228,16 @@ tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
 
 ### 本地扫描与站点目录
 
-站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。`artex`、`factory-cloud` 与 `new-api` 仅由站点接受，本仓 CLI 不扫描。
+站点目录接受 69 个客户端，本仓 CLI 扫描其中 66 个，包括湛卢（Zhanlu）、Ada、Raven、Raycast Agents 和 Alma。`artex`、`factory-cloud` 与 `new-api` 仅由站点接受，本仓 CLI 不扫描。
+
+湛卢读取 `$XDG_DATA_HOME/zhanlu/`（默认 `~/.local/share/zhanlu/`）下自己的 SQLite 数据库，用量与 OpenCode 分开统计。Ada 读取 `$ADA_DB` 或 `$XDG_DATA_HOME/ada/ada.db`（默认 `~/.local/share/ada/ada.db`），按消息 ID 对分支和克隆中的已保存调用去重。
 
 CLI 会从 `~/.lody`、`~/.lody-oss` 和 `LODY_DATA_DIR` 发现 [Lody](https://github.com/LodyAI/Lody) 隔离配置及 Magpie 网关会话。请在运行 Lody 的设备上扫描；会话用量计入底层客户端，不单独计为 Lody。
 
 请在运行 Cindy 的设备上扫描本地 Claude Code、Codex CLI 和 Pi 会话。CLI 会读取 Cindy 应用数据目录下的 `pi-agent-home/sessions`，也会扫描 `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions` 中的 Pi 子代理会话。当 Cindy 代理的 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 指向 Cindy 托管目录时，Tokens 仍会扫描对应的默认目录 `~/.claude` 或 `~/.codex`。空白的 `CODEX_HOME` 回退到 `~/.codex`。
+
+### Amp 账户用量
+
+安装并登录本机 `amp` CLI 后，运行 `tokens amp sync` 显式启用。同步用今天与昨天的账户日模型汇总核对线程导出。用 `tokens amp sync --days 30` 请求最近 30 天（`--days` 接受 1–365，包含今天）。缓存只保存计量元数据，不写入提示词、回复、工具输出或线程标题。
+
+使用本仓 CLI 且配置为全新时，显式同步完整成功后，`tokens submit` 或 `tokens serve` 才可自动刷新。`/install.sh` 安装的上游二进制在部分同步后也可能写入状态，本仓兼容旧状态。无论用哪个版本，Amp 云端线程和日汇总都请用普通 `tokens submit` 提交。本仓 CLI 即使在 `--force` 成功后也拒绝用这两类来源执行 `--replace`；上游二进制可能放行并删除已上报日期。缓存与恢复方式见 [Amp 线程同步](../../README_zh.md#amp-线程同步)。

@@ -43,7 +43,7 @@ const messages = {
   timezoneRuleAfter: "if you picked one, or your browser's detected zone if not. That goes for your own profile and for anyone else's you open — never the profile owner's zone. For viewers in UTC nothing changes.",
   clientsTitle: "Supported clients",
   clientsDesc: "The CLI scans local session data.",
-  clientsDetected: "The site accepts {web} client types. This fork’s CLI scans {cli} of them. Orca, Paseo and Cindy are listed as discovery platforms, and their sessions count toward the underlying clients.",
+  clientsDetected: "The site accepts {web} client types. This fork’s CLI scans {cli} of them. The grid shows {grid} entries, including the discovery platforms Orca, Paseo and Cindy. Their sessions count toward the underlying clients.",
   paseoUsage: "Paseo usage is counted under the underlying supported provider, such as Claude Code or Codex CLI. Tokens also discovers absolute Claude and Codex data-directory overrides in Paseo's provider configuration. Run Tokens on the Paseo daemon host to submit those sessions.",
   cindyUsage: "Cindy usage is counted under the underlying supported provider, such as Claude Code, Codex CLI, or Pi. Tokens automatically discovers Cindy's Claude, Codex, and pi data directories, excluding remote SSH hosts and third-party plugin engines. Run Tokens on the computer where Cindy runs to submit those sessions.",
   note: {

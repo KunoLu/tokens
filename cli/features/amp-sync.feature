@@ -58,6 +58,20 @@ Feature: 显式启用 Amp 云线程的用量同步
     When Amp 命令成功输出并退出
     Then CLI 清理该组并保留有效输出，不把已退出的子进程当作仍在运行
 
+  # Trace: amp_reconciles_account_usage_after_thread_cache_lookup; validates_both_totals_and_ignores_thread_tables
+  Scenario: 每日账户模型汇总补齐线程未记录的用量
+    Given 用户显式同步 Amp，且账户按模型报告了线程导出中缺少的子代理或系统用量
+    When CLI 对指定日期范围同步并汇总 Amp 用量
+    Then 重叠用量只计一次，线程未记录的用量计入对应日期
+    And 保留真实线程的记录，日汇总不增加会话活动时间或次数
+    And 不保留报表的私密线程标题，也不允许用日汇总覆盖历史
+
+  # Trace: amp_daily_backfill_resumes_after_the_quota_error_and_rejects_truncated_updates; amp_daily_overflow_stops_the_usage_process_tree_without_writing_a_day
+  Scenario: Amp 日汇总失败后可继续同步
+    Given 显式同步的部分日汇总已保存，后续日期达到请求上限或进程超时
+    When 用户恢复同一日期范围的同步
+    Then 保留有效日汇总并尝试未完成日期，且不无限等待
+
   Scenario: 手动强制同步可恢复已退出发现窗口的待办
     Given 一条已缓存线程的更新导出失败，此后不再出现在本次账号的发现结果中
     When 用户手动强制同步并成功导出全部可见线程

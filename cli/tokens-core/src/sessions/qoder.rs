@@ -368,7 +368,11 @@ impl RequestModel {
     }
 
     fn observe_provider(&mut self, provider: Option<&str>, evidence: ProviderEvidence) {
-        if self.provider.as_ref().is_some_and(|(old, _)| *old >= evidence) {
+        if self
+            .provider
+            .as_ref()
+            .is_some_and(|(old, _)| *old >= evidence)
+        {
             return;
         }
         if let Some(provider) = provider.and_then(canonical_qoder_provider) {
@@ -404,7 +408,8 @@ impl RequestModel {
                     self.id = id.to_string();
                 }
                 self.rank = self.rank.max(rank);
-                prefix = qualifier.map(|provider| (provider, ProviderEvidence::for_model(evidence)));
+                prefix =
+                    qualifier.map(|provider| (provider, ProviderEvidence::for_model(evidence)));
             } else if kind >= ModelKind::Slot {
                 return;
             }
@@ -606,7 +611,10 @@ struct Turn {
 
 impl Turn {
     fn observe_time(&mut self, timestamp: i64) {
-        self.timestamp = Some(self.timestamp.map_or(timestamp, |start| start.min(timestamp)));
+        self.timestamp = Some(
+            self.timestamp
+                .map_or(timestamp, |start| start.min(timestamp)),
+        );
     }
 
     fn into_observation(
@@ -729,7 +737,10 @@ fn subagent_context(path: &Path) -> Option<(String, Option<String>)> {
                 .map(str::trim)
                 .filter(|agent| !agent.is_empty());
             if let Some(agent_type) = agent_type {
-                return Some((normalize_agent_name(agent_type), agent_id.map(str::to_owned)));
+                return Some((
+                    normalize_agent_name(agent_type),
+                    agent_id.map(str::to_owned),
+                ));
             }
         }
     }
@@ -1053,8 +1064,10 @@ fn parse_qoder_transcript(
                     .as_deref()
                     .filter(|model| same_runtime_model(model, raw_model))
                     .and(runtime_provider.as_deref());
-                let model = RequestModel::new(raw_model, evidence, explicit_provider, scoped_provider);
-                let turn_key = request_id.map_or_else(|| group_key.clone(), |id| format!("req:{id}"));
+                let model =
+                    RequestModel::new(raw_model, evidence, explicit_provider, scoped_provider);
+                let turn_key =
+                    request_id.map_or_else(|| group_key.clone(), |id| format!("req:{id}"));
                 index_by_key.insert(group_key, turns.len());
                 turns.push(Turn {
                     key: turn_key,
@@ -1353,7 +1366,9 @@ pub(crate) fn with_qoder_ide_connection<T>(
     read: impl FnOnce(rusqlite::Connection) -> rusqlite::Result<T>,
 ) -> Option<T> {
     let result = open_readonly_sqlite(db_path).and_then(|conn| {
-        conn.busy_timeout(std::time::Duration::from_millis(QODER_SQLITE_BUSY_TIMEOUT_MS))?;
+        conn.busy_timeout(std::time::Duration::from_millis(
+            QODER_SQLITE_BUSY_TIMEOUT_MS,
+        ))?;
         read(conn)
     });
     match result {
@@ -1383,7 +1398,6 @@ pub(crate) fn scan_qoder_ide_snapshot(
     db_path: &Path,
     source: QoderSource,
 ) -> QoderIdeScan {
-
     // The `chat_session` join supplies the project/workspace attribution. Older
     // Qoder CN builds have no `chat_session` table at all; usage is still valid
     // without it, so that case degrades to the un-attributed query instead of
@@ -1486,11 +1500,10 @@ fn ide_row_message(row: &IdeRow, source: QoderSource) -> Option<QoderObservation
                 .map(|model| (model, ModelEvidence::SessionDefault))
         })
         .filter(|(model, _)| !is_synthetic_placeholder_model(model));
-    let (raw_model, evidence) = model_key
-        .as_ref()
-        .map_or((DEFAULT_MODEL, ModelEvidence::Placeholder), |(model, evidence)| {
-            (model.as_str(), *evidence)
-        });
+    let (raw_model, evidence) = model_key.as_ref().map_or(
+        (DEFAULT_MODEL, ModelEvidence::Placeholder),
+        |(model, evidence)| (model.as_str(), *evidence),
+    );
     let model = RequestModel::new(raw_model, evidence, None, None);
     let model_rank = model.rank;
     let (model_id, provider_id, provider_evidence) = model.into_ids();
@@ -1649,12 +1662,13 @@ pub(crate) fn parse_qoder_lane(
             None => scan_qoder_jsonl_file(&absolute, source).0,
         }
     });
-    let ide = scan.qoder_ide_dbs.par_iter().flat_map_iter(|(path, source)| {
-        match &cache {
+    let ide = scan
+        .qoder_ide_dbs
+        .par_iter()
+        .flat_map_iter(|(path, source)| match &cache {
             Some(cache) => cache.load_or_scan_ide(path, *source),
             None => scan_qoder_ide_db(path, *source).messages,
-        }
-    });
+        });
     let observations = jsonl.chain(ide).collect();
     collapse_qoder_messages(observations)
 }
@@ -1695,7 +1709,10 @@ fn merge_model_evidence(observations: &mut [QoderObservation]) {
         .iter()
         .enumerate()
         .filter(|(_, observation)| {
-            observation.message.model_id.eq_ignore_ascii_case(&model.message.model_id)
+            observation
+                .message
+                .model_id
+                .eq_ignore_ascii_case(&model.message.model_id)
         })
         .max_by(|(_, left), (_, right)| {
             left.provider_evidence
@@ -1854,14 +1871,20 @@ mod tests {
     #[test]
     fn usage_keeps_measured_counters_without_prompt() {
         let output = usage_from_value(&serde_json::json!({"output_tokens": 7})).unwrap();
-        assert_eq!((output.gross_input, output.output, output.total()), (0, 7, 7));
+        assert_eq!(
+            (output.gross_input, output.output, output.total()),
+            (0, 7, 7)
+        );
 
         let write = usage_from_value(&serde_json::json!({
             "cache_creation_input_tokens": 11,
             "cache_creation": {"ephemeral_1h_input_tokens": 5}
         }))
         .unwrap();
-        assert_eq!((write.gross_input, write.cache_write_1h, write.total()), (0, 5, 11));
+        assert_eq!(
+            (write.gross_input, write.cache_write_1h, write.total()),
+            (0, 5, 11)
+        );
         assert!(usage_from_value(&serde_json::json!({"cache_read_input_tokens": 20})).is_none());
     }
 
@@ -1884,7 +1907,8 @@ mod tests {
 
     #[test]
     fn routing_slots_never_borrow_a_vendor() {
-        let resolve = |model| RequestModel::new(model, ModelEvidence::Reported, None, None).into_ids();
+        let resolve =
+            |model| RequestModel::new(model, ModelEvidence::Reported, None, None).into_ids();
         for slot in [
             "auto",
             "qmodel",
@@ -1893,19 +1917,38 @@ mod tests {
             "dfmodel",
             "gfmodel",
         ] {
-            assert_eq!(resolve(slot), (slot.to_string(), QODER_PROVIDER.to_string(), ProviderEvidence::Unattributed));
+            assert_eq!(
+                resolve(slot),
+                (
+                    slot.to_string(),
+                    QODER_PROVIDER.to_string(),
+                    ProviderEvidence::Unattributed
+                )
+            );
         }
         assert_eq!(
             resolve("deepseek/chat/deepseek-v3"),
-            ("deepseek-v3".to_string(), "deepseek".to_string(), ProviderEvidence::ModelPrefix)
+            (
+                "deepseek-v3".to_string(),
+                "deepseek".to_string(),
+                ProviderEvidence::ModelPrefix
+            )
         );
         assert_eq!(
             resolve("qoder/claude-sonnet-4-6"),
-            ("claude-sonnet-4-6".to_string(), "anthropic".to_string(), ProviderEvidence::Inferred)
+            (
+                "claude-sonnet-4-6".to_string(),
+                "anthropic".to_string(),
+                ProviderEvidence::Inferred
+            )
         );
         assert_eq!(
             resolve("qoder-cn/qwen3-coder-plus"),
-            ("qwen3-coder-plus".to_string(), "qwen".to_string(), ProviderEvidence::Inferred)
+            (
+                "qwen3-coder-plus".to_string(),
+                "qwen".to_string(),
+                ProviderEvidence::Inferred
+            )
         );
     }
 
@@ -2087,12 +2130,18 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].as_message().session_id, "parent");
         assert_eq!(messages[1].as_message().session_id, "child");
-        messages.extend(parse_qoder_transcript_file(&parent, QoderSource::International));
+        messages.extend(parse_qoder_transcript_file(
+            &parent,
+            QoderSource::International,
+        ));
         let collapsed = collapse_qoder_messages(messages);
         assert_eq!(collapsed.len(), 2);
         assert_eq!(collapsed[0].session_id, "parent");
         assert_eq!(collapsed[1].session_id, "child");
-        assert_eq!(collapsed[0].tokens.total() + collapsed[1].tokens.total(), 300);
+        assert_eq!(
+            collapsed[0].tokens.total() + collapsed[1].tokens.total(),
+            300
+        );
     }
 
     #[test]
@@ -2337,7 +2386,10 @@ mod tests {
         .unwrap();
 
         let mut parsed = parse_qoder_transcript_file(&transcript, QoderSource::International);
-        parsed.extend(parse_qoder_segment_file(&segment, QoderSource::International));
+        parsed.extend(parse_qoder_segment_file(
+            &segment,
+            QoderSource::International,
+        ));
         let collapsed = collapse_qoder_messages(parsed);
 
         assert_eq!(collapsed.len(), 2);

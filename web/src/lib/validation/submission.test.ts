@@ -6,7 +6,9 @@ import {
   validateSubmission,
 } from "./submission";
 import {
+  aggregateIncomingClientBreakdowns,
   applyAuthoritativeClientCoverage,
+  clientContributionToBreakdownData,
   mergeClientBreakdownsWithRegressionGuard,
   type ClientBreakdownData,
 } from "../db/helpers";
@@ -85,8 +87,8 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
-test("registers all 67 web clients while retaining historical source metadata", () => {
-  expect(SUPPORTED_CLIENTS).toHaveLength(67);
+test("registers all 69 web clients while retaining historical source metadata", () => {
+  expect(SUPPORTED_CLIENTS).toHaveLength(69);
   for (const client of ["mizar", "freehand", "vibe"] as const) {
     expect(SUPPORTED_CLIENTS).toContain(client);
     expect(validateSubmission(submissionAt(client, 1)).valid).toBe(true);
@@ -108,6 +110,8 @@ test.each([
   ["raycast-agents", "Raycast Agents", "/clients/client-raycast-agents.png"],
   ["alma", "Alma", "/clients/client-generic.svg"],
   ["new-api", "New API", "/clients/client-generic.svg"],
+  ["zhanlu", "湛卢", "/clients/client-zhanlu.png"],
+  ["ada", "Ada", "/clients/client-ada.svg"],
 ] as const)("lists %s with its deployment-served icon", (client, name, logo) => {
   expect(SUPPORTED_CLIENTS).toContain(client);
   expect(SOURCE_DISPLAY_NAMES[client]).toBe(name);
@@ -122,7 +126,7 @@ describe("per-client parser revision caps", () => {
     expect(maxSupportedParserRevision("hermes")).toBe(2);
     expect(maxSupportedParserRevision("amp")).toBe(2);
     expect(maxSupportedParserRevision("antigravity")).toBe(2);
-    expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity-cli")).toBe(3);
     // missuo/tokens#152: OpenCode claude-agent rows yield to Claude transcripts.
     expect(maxSupportedParserRevision("opencode")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
@@ -140,7 +144,7 @@ describe("per-client parser revision caps", () => {
     ["hermes", 2],
     ["amp", 2],
     ["antigravity", 2],
-    ["antigravity-cli", 2],
+    ["antigravity-cli", 3],
     ["opencode", 2],
     ["qoder", 1],
     ["kwwk", 1],
@@ -149,6 +153,8 @@ describe("per-client parser revision caps", () => {
     ["raycast-agents", 1],
     ["alma", 1],
     ["new-api", 1],
+    ["zhanlu", 1],
+    ["ada", 1],
     ["artex", 1],
     ["factory-cloud", 1],
     ["devin-cloud", 1],
@@ -161,6 +167,20 @@ describe("per-client parser revision caps", () => {
       expect(rejected).toContain(`${client} parserRevision must be at most ${cap}`);
     });
   }
+
+  test("Antigravity CLI revision 3 corrects inflated totals and rejects an older replay", () => {
+    const client = "antigravity-cli";
+    const revision = maxSupportedParserRevision(client);
+    const updatedClients = new Set([client]);
+    const original = { [client]: breakdownAt(2, 220) };
+    const { merged } = mergeClientBreakdownsWithRegressionGuard(
+      original, { [client]: breakdownAt(revision, 150) }, updatedClients
+    );
+    expect(merged[client].tokens).toBe(150);
+    expect(merged[client].provenance?.schemaVersion).toBe(3);
+    const replay = mergeClientBreakdownsWithRegressionGuard(merged, original, updatedClients);
+    expect(replay.merged[client].tokens).toBe(150);
+  });
 
   for (const client of [
     "devin-cli",
@@ -264,6 +284,99 @@ describe("MCP server names opt-in (#121)", () => {
   test("a non-boolean opt-in signal is rejected", () => {
     expect(validateSubmission(submission({ mcpServersOptIn: "yes" })).valid).toBe(false);
   });
+});
+
+const adaReplacement = {
+  client: "ada",
+  parserRevision: 1,
+  coverage: {
+    mode: "full",
+    start: "2026-09-30",
+    end: "2026-10-01",
+    missingData: "tombstone",
+  },
+};
+
+test("Ada anchored replacement lowers usage and tombstones only missing dates in coverage", () => {
+  const payload = submissionAt("ada", 1, 20);
+  const validation = validateSubmission({
+    ...payload,
+    clientManifest: { schemaVersion: 1, clients: [adaReplacement] },
+  });
+  const entry = validation.data?.clientManifest?.clients[0];
+  if (!validation.valid || !validation.data || !entry?.coverage) {
+    throw new Error(`Expected valid Ada replacement: ${validation.errors.join("; ")}`);
+  }
+
+  const [day] = validation.data.contributions;
+  const [contribution] = day.clients;
+  const corrected = aggregateIncomingClientBreakdowns([{
+    client: contribution.client,
+    modelId: contribution.modelId,
+    breakdown: clientContributionToBreakdownData(contribution),
+    provenance: contribution.provenance,
+  }]);
+  const stored = { ada: breakdownAt(1, 300), codex: breakdownAt(1, 40) };
+  const coverages = [{ client: entry.client, parserRevision: entry.parserRevision, ...entry.coverage }];
+  const mergeDate = (date: string, incoming: Record<string, ClientBreakdownData>) => {
+    const { mergeBase, tombstonedClients } =
+      applyAuthoritativeClientCoverage(stored, incoming, date, coverages);
+    const { merged } =
+      mergeClientBreakdownsWithRegressionGuard(mergeBase, incoming, new Set(Object.keys(incoming)));
+    return { merged, tombstonedClients };
+  };
+
+  const anchored = mergeDate(day.date, corrected);
+  expect(anchored.merged.ada.tokens).toBe(120);
+  expect(anchored.merged.codex).toEqual(stored.codex);
+  expect(anchored.tombstonedClients).toEqual([]);
+
+  expect(mergeDate("2026-09-30", {})).toEqual({
+    merged: { codex: stored.codex },
+    tombstonedClients: ["ada"],
+  });
+  for (const date of ["2026-09-29", "2026-10-02"]) {
+    expect(mergeDate(date, {})).toEqual({ merged: stored, tombstonedClients: [] });
+  }
+});
+
+test("Ada full coverage requires a contribution when the entire payload is empty", () => {
+  const payload = submissionAt("ada", 1);
+  const validation = validateSubmission({
+    ...payload,
+    summary: {
+      totalTokens: 0,
+      totalCost: 0,
+      totalDays: 0,
+      activeDays: 0,
+      averagePerDay: 0,
+      maxCostInSingleDay: 0,
+      clients: [],
+      models: [],
+    },
+    years: [],
+    contributions: [],
+    clientManifest: { schemaVersion: 1, clients: [adaReplacement] },
+  });
+  expect(validation.valid).toBe(false);
+  expect(validation.errors).toEqual([
+    "clientManifest.clients.0.coverage: full coverage for ada requires at least one submitted contribution",
+  ]);
+});
+
+test("Codex contributions cannot anchor Ada full coverage", () => {
+  const payload = submissionAt("codex", 1);
+  const validation = validateSubmission({
+    ...payload,
+    clientManifest: {
+      ...payload.clientManifest,
+      clients: [...payload.clientManifest.clients, adaReplacement],
+    },
+  });
+  expect(validation.valid).toBe(false);
+  expect(validation.errors).toEqual([
+    "clientManifest.clients.1.coverage: full coverage for ada requires at least one submitted contribution",
+  ]);
 });
 
 test("Codex correction honors scoped replacement without disabling same-device protection", () => {

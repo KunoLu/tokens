@@ -19,6 +19,7 @@
   "top.amp.outputTooLarge": "`{command}` の出力が上限の {mib} MiB を超えました。",
   "top.amp.runFailed": "`{command}` を実行できませんでした",
   "top.amp.statusTitle": "ampcode.com の Amp スレッド",
+  "top.amp.dailyFailed": "  Amp：日別の同期を中断し、キャッシュ済みの使用量を維持します：{error}",
   "top.amp.syncFailed": "  Amp の同期に失敗しました：{error}",
   "top.amp.synced": "  Amp：検出したスレッドは {threads} 件、エクスポート成功は {exported} 件です",
   "top.amp.threadsLabel": "スレッド：",

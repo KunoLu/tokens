@@ -199,10 +199,7 @@ fn warn_cache_failure_once_in(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(context)
     {
-        eprintln!(
-            "tokens: warning: {context} ({}): {error}",
-            path.display()
-        );
+        eprintln!("tokens: warning: {context} ({}): {error}", path.display());
     }
 }
 
@@ -944,7 +941,11 @@ const VERBATIM_PREFIX_UTF16: [u16; 4] = [
 fn windows_identity_units(units: impl Iterator<Item = u16> + Clone) -> impl Iterator<Item = u16> {
     let verbatim = units.clone().take(4).eq(VERBATIM_PREFIX_UTF16);
     units.map(move |unit| {
-        if !verbatim && unit == FORWARD_SLASH_UTF16 { BACKSLASH_UTF16 } else { unit }
+        if !verbatim && unit == FORWARD_SLASH_UTF16 {
+            BACKSLASH_UTF16
+        } else {
+            unit
+        }
     })
 }
 
@@ -1068,9 +1069,18 @@ pub(crate) struct CacheIdentity {
 }
 
 impl CacheIdentity {
+    // The fork already used version 3 for timestamp invalidation. Use a new
+    // namespace for checkpoint-aware rows so old v3 shards cannot be replayed.
+    const ANTIGRAVITY_CHECKPOINTS: &'static str = "antigravity-checkpoints";
+    const ANTIGRAVITY_CLI_CHECKPOINTS: &'static str = "antigravity-cli-checkpoints";
+
     pub(crate) fn for_client(client: ClientId) -> Self {
         Self {
-            namespace: client.as_str(),
+            namespace: match client {
+                ClientId::Antigravity => Self::ANTIGRAVITY_CHECKPOINTS,
+                ClientId::AntigravityCli => Self::ANTIGRAVITY_CLI_CHECKPOINTS,
+                _ => client.as_str(),
+            },
             parser_version: parser_version(client),
         }
     }
@@ -1094,9 +1104,17 @@ impl CacheIdentity {
             return Some(Self::synthetic());
         }
         if namespace == "qoder-cn" {
-            return Some(Self::for_qoder_source(crate::sessions::qoder::QoderSource::China));
+            return Some(Self::for_qoder_source(
+                crate::sessions::qoder::QoderSource::China,
+            ));
         }
-        ClientId::from_str(namespace).map(Self::for_client)
+        match namespace {
+            Self::ANTIGRAVITY_CHECKPOINTS => Some(Self::for_client(ClientId::Antigravity)),
+            Self::ANTIGRAVITY_CLI_CHECKPOINTS => Some(Self::for_client(ClientId::AntigravityCli)),
+            _ => ClientId::from_str(namespace)
+                .map(Self::for_client)
+                .filter(|identity| identity.namespace == namespace),
+        }
     }
 
     #[cfg(test)]
@@ -1248,6 +1266,11 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
             // including zero.
             (ClientId::MiMoCode, 2),
             (ClientId::Kilo, 0),
+            // Zhanlu (湛卢) is an OpenCode fork; it reads its SQLite store
+            // through the same `opencode_schema` driver with
+            // `OpenCodeSchemaConfig::zhanlu`. New client, nothing cached
+            // before it.
+            (ClientId::Zhanlu, 0),
         ],
     },
     SharedParserFamily {
@@ -1376,7 +1399,8 @@ fn parser_version(client: ClientId) -> u32 {
         // and adds `pending_turn_settings: bool` to `CodexParseState` (bincode layout change).
         // v23 deduplicates cumulative snapshots with a rewritten provider.
         // v24 keeps routed response IDs in the per-rollout incremental state.
-        ClientId::Codex => 24,
+        // v25 retains inherited fork counters for recovery across scanned rollouts.
+        ClientId::Codex => 25,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -1605,7 +1629,8 @@ fn parser_version(client: ClientId) -> u32 {
         // usage decoder no longer counts the model enum as input, extracts
         // cache writes, and maps thinking/response output to the right buckets.
         // Byte-identical databases parse differently, so cached rows must be
-        // rebuilt. v3 also rejects cached fallback dates from an incomplete read.
+        // rebuilt. v3 rejects cached fallback dates from incomplete reads. The
+        // checkpoint-aware namespaces also decode checkpoint usage and retries.
         ClientId::Antigravity => 3,
         ClientId::AntigravityCli => 3,
         // The remaining clients parse their own formats and have never
@@ -1644,7 +1669,7 @@ fn parser_version(client: ClientId) -> u32 {
         // v2 treats the creation or removal of an empty trace as a parse change.
         ClientId::Freehand => 2,
         ClientId::Vibe => 3,
-        ClientId::Raven | ClientId::RaycastAgents | ClientId::Alma => 1,
+        ClientId::Raven | ClientId::RaycastAgents | ClientId::Alma | ClientId::Ada => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
@@ -1670,6 +1695,7 @@ fn parser_version(client: ClientId) -> u32 {
         | ClientId::OpenCode
         | ClientId::MiMoCode
         | ClientId::Kilo
+        | ClientId::Zhanlu
         | ClientId::CodeBuddy
         | ClientId::WorkBuddy
         | ClientId::Codebuff
@@ -4026,7 +4052,7 @@ mod tests {
         // compaction usage, and v12->v13 decodes `.jsonl.zst` rollouts.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        assert_eq!(parser_version(ClientId::Codex), 24);
+        assert_eq!(parser_version(ClientId::Codex), 25);
         assert_eq!(parser_version(ClientId::Vibe), 3);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
@@ -4039,7 +4065,7 @@ mod tests {
             parser_version(ClientId::TraeCli),
             parser_version(ClientId::Codex) + crate::sessions::trae_cli::TRAE_CLI_PARSER_OFFSET
         );
-        assert_eq!(parser_version(ClientId::TraeCli), 28);
+        assert_eq!(parser_version(ClientId::TraeCli), 29);
     }
 
     #[test]
@@ -4347,9 +4373,119 @@ mod tests {
     }
 
     #[test]
-    fn test_antigravity_cache_version_rejects_older_date_fallbacks() {
+    fn test_antigravity_checkpoint_parser_versions_remain_at_three() {
         assert_eq!(parser_version(ClientId::Antigravity), 3);
         assert_eq!(parser_version(ClientId::AntigravityCli), 3);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_antigravity_checkpoint_stale_cache_rebuilds_unchanged_databases() {
+        use crate::sessions::antigravity_cli::tests::{
+            build_row, enc_len, enc_varint, write_conversation,
+        };
+
+        let home = TempDir::new().unwrap();
+        let _cache_env = sandbox_cache_env(home.path());
+        for (client, root) in [
+            (ClientId::Antigravity, "antigravity"),
+            (ClientId::AntigravityCli, "antigravity-cli"),
+        ] {
+            let source_dir = home.path().join(".gemini").join(root).join("conversations");
+            std::fs::create_dir_all(&source_dir).unwrap();
+            let source = source_dir.join("checkpoint.db");
+            write_conversation(
+                &source,
+                &[build_row(Some("gemini-3-flash-a"), None, "generation")],
+            );
+            {
+                let conn = rusqlite::Connection::open(&source).unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE steps (idx integer, step_type integer, metadata blob);",
+                )
+                .unwrap();
+                let mut usage = enc_varint(1, 1132);
+                usage.extend(enc_varint(2, 123));
+                usage.extend(enc_varint(10, 45));
+                usage.extend(enc_len(11, b"checkpoint"));
+                let mut metadata = enc_len(1, &enc_varint(1, 1_789_200_000));
+                metadata.extend(enc_len(9, &usage));
+                conn.execute(
+                    "INSERT INTO steps VALUES (0, 23, ?1)",
+                    rusqlite::params![metadata],
+                )
+                .unwrap();
+            }
+            // A fork copies both generation and checkpoint ids. Both the
+            // rebuilding scan and the warm scan must count each call once.
+            let fork = source_dir.join("fork.db");
+            std::fs::copy(&source, &fork).unwrap();
+            let fingerprint = SourceFingerprint::from_sqlite_path(&source).unwrap();
+            let identity = CacheIdentity::for_client(client);
+            let stale_identity = CacheIdentity {
+                namespace: client.as_str(),
+                parser_version: 3,
+            };
+            let stale_messages =
+                crate::sessions::antigravity_cli::parse_antigravity_conversation_db(
+                    &source,
+                    client.as_str(),
+                )
+                .into_iter()
+                .filter(|message| message.dedup_key.as_deref() == Some("generation"))
+                .collect();
+            let stale_entry = CachedSourceEntry::new(
+                stale_identity,
+                &source,
+                fingerprint.clone(),
+                stale_messages,
+                Vec::new(),
+                None,
+            );
+            let shard = cache_shard_path(stale_identity, &source);
+            ensure_cache_dir(shard.parent().unwrap()).unwrap();
+            write_shard_with_limit(
+                &shard,
+                stale_identity,
+                &[stale_entry],
+                MAX_CACHE_SHARD_BYTES,
+            )
+            .unwrap();
+            assert!(SourceMessageCache::load().get(identity, &source).is_none());
+
+            // The old fork also stamped v3; it must not mask new checkpoint
+            // usage on an unchanged database or poison the warm scan.
+            for _ in 0..2 {
+                let messages = crate::parse_all_messages_with_pricing_with_env_strategy(
+                    home.path().to_str().unwrap(),
+                    &[client.as_str().to_string()],
+                    None,
+                    false,
+                    &crate::scanner::ScannerSettings::default(),
+                );
+                assert_eq!(messages.len(), 2, "{}", client.as_str());
+                let checkpoint = messages
+                    .iter()
+                    .find(|message| message.dedup_key.as_deref() == Some("checkpoint"))
+                    .unwrap();
+                assert_eq!(checkpoint.tokens.input, 123);
+                assert_eq!(checkpoint.tokens.output, 45);
+                assert_eq!(checkpoint.timestamp, 1_789_200_000_000);
+                assert_eq!(checkpoint.model_id, "gemini-3.5-flash-high");
+                assert_eq!(
+                    SourceFingerprint::from_sqlite_path(&source).unwrap(),
+                    fingerprint
+                );
+                let cache = SourceMessageCache::load();
+                let entry = cache
+                    .get(identity, &source)
+                    .expect("rebuilt entry must be persisted");
+                assert_eq!(entry.parser_version, 3);
+                assert_eq!(entry.messages.len(), 2);
+                assert_eq!(entry.fingerprint, fingerprint);
+                assert_eq!(cache.get(identity, &fork).unwrap().messages.len(), 2);
+            }
+        }
     }
 
     #[test]
@@ -5271,6 +5407,7 @@ mod tests {
                     (ClientId::OpenCode, 2),
                     (ClientId::MiMoCode, 2),
                     (ClientId::Kilo, 0),
+                    (ClientId::Zhanlu, 0),
                 ],
             ),
             (

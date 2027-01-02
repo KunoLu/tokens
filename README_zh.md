@@ -79,7 +79,7 @@ TOKENS_API_URL=https://<你的域名> tokens login --private   # 可选：隐藏
 每条命令都要带 `TOKENS_API_URL`（或在当前 shell 里 export 一次）——CLI 默认指向上游站，凭据也不记自己属于哪个站。仓库根目录还提供 `pre-install-tokens.sh` / `pre-install-tokens.ps1` 一键预安装脚本：装 CLI、清旧凭据、把默认指向固定到你的站。可直接从本仓库的 GitHub 公开地址远程执行（钉住审过的 tag 或 commit，不跟随分支漂移）：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<你的域名>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.sh | bash -s -- https://<你的域名>
 ```
 
 预装完成后，`enable-tokens-service.sh`（Linux）与 `register-tokens-submit-task.ps1`（Windows）可配置常驻自动提交——由你部署的站点提供下载，docs 页有现成命令，详见手册。
@@ -126,7 +126,7 @@ npm i -g tokens-cli@latest
 
 ## 支持的客户端
 
-站点目录接受 67 个客户端，本仓 CLI 扫描其中 64 个，包括 Raven、Raycast Agents 和 Alma。站点也接受 `artex`、`factory-cloud` 与 `new-api` 的用量，但本仓 CLI 不在本机扫描这三种客户端。
+站点目录接受 69 个客户端，本仓 CLI 扫描其中 66 个，包括湛卢（Zhanlu）、Ada、Raven、Raycast Agents 和 Alma。站点也接受 `artex`、`factory-cloud` 与 `new-api` 的用量，但本仓 CLI 不在本机扫描这三种客户端。
 
 文档页把 Orca、Paseo 和 Cindy 列为发现入口，它们的会话计入底层客户端。CLI 也会在 `~/.lody`、`~/.lody-oss` 与 `LODY_DATA_DIR` 下发现 [Lody](https://github.com/LodyAI/Lody) 隔离配置和 Magpie 网关中的会话，按底层客户端归属。解析器和定价修复从上游拣入，本仓不把它们重新发布成 `27.x`。
 
@@ -171,14 +171,16 @@ npm i -g tokens-cli@latest
 | Mizar | `~/.mizar/sessions/`（可用 `MIZAR_SESSIONS_DIR` 或 `MIZAR_HOME` 覆盖） |
 | Freehand | `~/.freehand/sessions/` 和 `~/.freehand/trace/`（可用 `FREEHAND_HOME` 覆盖） |
 | Mistral Vibe | `~/.vibe/logs/session/unified/`（可用 `VIBE_HOME` 覆盖） |
+| 湛卢（Zhanlu） | `$XDG_DATA_HOME/zhanlu/zhanlu.db` 和 `zhanlu-<channel>.db`（默认位于 `~/.local/share/zhanlu/`）；可用 `scanner.zhanluDbPaths` 添加目录外的数据库。用量与 OpenCode 分开统计。 |
+| Ada | `$ADA_DB`，或 `$XDG_DATA_HOME/ada/ada.db`（默认 `~/.local/share/ada/ada.db`）；分支和克隆中共享同一消息 ID 的模型调用只计一次。 |
 
 </details>
 
 `--client claude` 指 Claude Code。Claude 网页、桌面和移动应用里的对话（含 Projects）不统计：这些应用不在本地保存逐条消息的 token 数，tokens 也不读取 claude.ai 账号。网页版 Claude Code 另计，见 [云端会话](./docs/cloud-sessions.md)。
 
-只通过账号 API 暴露用量的客户端需要先做一次同步——`tokens cursor sync`、`tokens antigravity sync`、`tokens trae sync`、`tokens warp sync`——之后就和其它客户端一样提交。Antigravity 只在旧版本上需要这次同步：当前 Antigravity 与 Antigravity - Insiders 的会话数据库会直接读取（`tokens antigravity status` 会显示找到了哪些）。
+只通过账号 API 暴露用量的客户端需要先做一次同步——`tokens cursor sync`、`tokens antigravity sync`、`tokens trae sync`、`tokens warp sync`——之后就和其它客户端一样提交。Antigravity 只在旧版本上需要这次同步：当前 Antigravity 与 Antigravity - Insiders 的会话数据库会直接读取（`tokens antigravity status` 会显示找到了哪些）。Antigravity CLI 提交使用来源修订 3，重新提交可纠正分叉会话中共享响应的重复计量。
 
-定价数据来自 [LiteLLM](https://github.com/BerriAI/litellm)、[OpenRouter](https://openrouter.ai) 和 [models.dev](https://github.com/anomalyco/models.dev)，按模型取最优匹配费率。
+定价数据来自 [LiteLLM](https://github.com/BerriAI/litellm)、[OpenRouter](https://openrouter.ai) 和 [models.dev](https://github.com/anomalyco/models.dev)，按模型取最优匹配费率。`tokens submit` 会在模型缺少定价、用量按 `$0.00` 计费时发出警告，但仍会提交用量。
 
 ### Amp 线程同步
 
@@ -190,12 +192,12 @@ npm i -g tokens-cli@latest
 
 Tokens 不读取 Amp 凭据；本机 `amp` CLI 使用自己的登录状态。`<Tokens 配置目录>/amp-cache/threads/T-<id>.json` 只保存用量元数据，不写入提示词、回复、工具输出或线程标题。macOS 和 Linux 的配置目录通常为 `~/.config/tokens`，可用 `TOKENS_CONFIG_DIR` 覆盖；`tokens amp status` 显示实际缓存路径。
 
-手动同步写入 `<Tokens 配置目录>/amp-cache/state.json` 后，只要提交包含 Amp，`tokens submit` 和 `tokens serve` 就会增量刷新。首次同步中断或仅部分成功时，请手动再次运行 `tokens amp sync`；仅有线程文件不会启用自动刷新。普通提交在刷新失败时沿用旧缓存。
+使用本仓 CLI 且配置为全新时，只有显式同步完整成功、且在 `<Tokens 配置目录>/amp-cache/state.json` 记录同意后，`tokens submit` 和 `tokens serve` 才会在提交包含 Amp 时增量刷新。`/install.sh` 安装的上游二进制在部分同步后也可能留下状态，本仓兼容旧状态，因此导入的缓存可能已启用自动刷新。首次同步中断或仅部分成功时，请手动再次运行 `tokens amp sync`；仅有线程文件不会启用自动刷新。普通提交在刷新失败时沿用旧缓存。
 `amp status --json` 分别报告未导出的已知更新数 `pending` 和自动刷新状态 `autoRefreshEnabled`。
 
-包含 Amp 的 `--replace` 仅支持纯旧版本地历史。当前配置曾启动云同步或存在 `amp-cache` 时，即使 `--force` 成功也拒绝覆盖：导出不能证明所有曾上报的日期都在。请使用不带 `--replace` 的普通提交。扫描器也读取 `~/.local/share/amp/threads/`（或 `$XDG_DATA_HOME/amp/threads/`）里的旧版文件。两处均有同一线程的可用计量时，只统计同步副本。
+Amp 云同步后请使用普通 `tokens submit`。本仓 CLI 的 `--replace` 仅支持纯旧版本地历史；配置曾启动云同步或存在 `amp-cache` 时，即使 `--force` 成功也拒绝覆盖。上游二进制不一定拒绝，因此无论使用哪个版本，云同步后都不要对 Amp 用 `--replace`：不完整的历史可能删除已上报日期。扫描器也读取 `~/.local/share/amp/threads/`（或 `$XDG_DATA_HOME/amp/threads/`）里的旧版文件。两处均有同一线程的可用计量时，只统计同步副本。
 
-Amp 导出仅包含主代理请求，不含子代理（`Task`）请求，也不含生成标题等系统模型请求。上游一次抽样中，同步的 token 总量比 `amp usage` 约少 15%，这不是固定差值。首次同步还可能漏掉不在 `threads list` 中的旧线程：`threads search` 只返回最近活跃的 100 条。
+线程导出只包含主代理请求。为对齐缺失的子代理和系统模型用量，同步默认按 CLI 的统计时区核对今天和昨天的 `amp usage --details` 账户日模型汇总。用 `tokens amp sync --days 30` 回补 30 天（`--days` 接受 1–365，包含今天）。`amp-cache/daily/` 只保留日期边界、抓取时间和模型 token 数，不写入提示词或线程标题。有效汇总补齐缺口，不重复统计线程用量，也不增加会话活动；日汇总缺失或无法对齐时，仍统计可用线程。未出现在 `threads list` 的旧线程仍可能漏掉：`threads search` 只返回最近活跃的 100 条。
 增量同步也受此窗口影响：如果只有代理回复、列表时间未变，且该线程已经不在最近 100 条中，就可能漏刷。可用 `--force` 重新导出列表中能找到的线程，但它无法找回未被发现的线程。
 
 ### Cindy 会话和 Codex 路由

@@ -24,9 +24,8 @@ use tokens_core::sessions::qoder::{
     collapse_qoder_messages, parse_qoder_segment_file, parse_qoder_transcript_file, QoderSource,
 };
 use tokens_core::{
-    parse_local_unified_messages_with_pricing,
-    parse_local_unified_messages_with_pricing_uncached, ClientId, LocalParseOptions, PathRoot,
-    UnifiedMessage,
+    parse_local_unified_messages_with_pricing, parse_local_unified_messages_with_pricing_uncached,
+    ClientId, LocalParseOptions, PathRoot, UnifiedMessage,
 };
 
 const QODER_TEST_CHILD: &str = "TOKENS_QODER_TEST_CHILD";
@@ -642,13 +641,17 @@ async fn test_qoder_anonymous_requests_are_scoped_to_their_file() {
             &home.path().join(format!(
                 ".qoder/logs/sessions/-work-app/{session}/segments/run.jsonl"
             )),
-            &[r#"{"ts":"2026-11-07T10:00:00Z","type":"model.response.completed","data":{"input_tokens":100,"output_tokens":10}}"#],
+            &[
+                r#"{"ts":"2026-11-07T10:00:00Z","type":"model.response.completed","data":{"input_tokens":100,"output_tokens":10}}"#,
+            ],
         );
         write_jsonl(
             &home
                 .path()
                 .join(format!(".qoder/projects/{session}/same-name.jsonl")),
-            &[r#"{"type":"assistant","timestamp":"2026-11-07T10:00:00Z","message":{"usage":{"input_tokens":200,"output_tokens":20}}}"#],
+            &[
+                r#"{"type":"assistant","timestamp":"2026-11-07T10:00:00Z","message":{"usage":{"input_tokens":200,"output_tokens":20}}}"#,
+            ],
         );
     }
 
@@ -659,20 +662,25 @@ async fn test_qoder_anonymous_requests_are_scoped_to_their_file() {
 
 #[tokio::test]
 async fn test_qoder_three_sources_merge_within_an_edition_before_pricing() {
-    if rerun_with_isolated_cache("test_qoder_three_sources_merge_within_an_edition_before_pricing") {
+    if rerun_with_isolated_cache("test_qoder_three_sources_merge_within_an_edition_before_pricing")
+    {
         return;
     }
     let home = common::temp_home();
 
     write_jsonl(
         &home.path().join(".qoder/projects/-repo/sess-cli.jsonl"),
-        &[r#"{"type":"assistant","sessionId":"sess-cli","timestamp":"2026-11-07T10:00:00Z","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"output_tokens":5,"request_id":"shared"}}}"#],
+        &[
+            r#"{"type":"assistant","sessionId":"sess-cli","timestamp":"2026-11-07T10:00:00Z","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"output_tokens":5,"request_id":"shared"}}}"#,
+        ],
     );
     write_jsonl(
         &home
             .path()
             .join(".qoder/logs/sessions/-repo/sess-cli/segments/run.jsonl"),
-        &[r#"{"ts":"2026-11-07T10:00:01Z","type":"model.response.completed","request_id":"shared","data":{"model":"claude-sonnet-4-6","input_tokens":1100,"output_tokens":40,"cache_creation_input_tokens":100,"cache_creation":{"ephemeral_1h_input_tokens":50}}}"#],
+        &[
+            r#"{"ts":"2026-11-07T10:00:01Z","type":"model.response.completed","request_id":"shared","data":{"model":"claude-sonnet-4-6","input_tokens":1100,"output_tokens":40,"cache_creation_input_tokens":100,"cache_creation":{"ephemeral_1h_input_tokens":50}}}"#,
+        ],
     );
     let app_data = PathBuf::from(
         PathRoot::AppData.resolve_with_env_strategy(home.path().to_str().unwrap(), false),
@@ -707,9 +715,8 @@ async fn test_qoder_three_sources_merge_within_an_edition_before_pricing() {
         )]),
         HashMap::new(),
     );
-    let scan = || {
-        parse_local_unified_messages_with_pricing(qoder_options(home.path()), Some(&pricing))
-    };
+    let scan =
+        || parse_local_unified_messages_with_pricing(qoder_options(home.path()), Some(&pricing));
     let cold = scan().await.unwrap();
     assert_eq!(cold.len(), 2);
     let byok = cold
@@ -721,7 +728,10 @@ async fn test_qoder_three_sources_merge_within_an_edition_before_pricing() {
     assert_eq!(byok.cost_source, tokens_core::CostSource::Estimated);
     assert!((byok.cost - 1.0425).abs() < 1e-9);
 
-    let cn = cold.iter().find(|message| message.model_id == "dfmodel").unwrap();
+    let cn = cold
+        .iter()
+        .find(|message| message.model_id == "dfmodel")
+        .unwrap();
     assert_eq!(buckets(std::slice::from_ref(cn)), (20, 2, 0, 0));
     assert_eq!(cn.cost_source, tokens_core::CostSource::Unknown);
     assert_eq!(scan().await.unwrap(), cold);
@@ -848,7 +858,11 @@ async fn test_qoder_accepts_only_explicit_extra_local_databases() {
 
     options.scanner_settings.extra_scan_paths.insert(
         "qoder".into(),
-        vec![explicit.clone(), explicit, unlisted.parent().unwrap().to_path_buf()],
+        vec![
+            explicit.clone(),
+            explicit,
+            unlisted.parent().unwrap().to_path_buf(),
+        ],
     );
     let scan = scan_all_clients_with_scanner_settings(
         home.path().to_str().unwrap(),
@@ -1125,7 +1139,9 @@ async fn test_qoder_jsonl_relative_and_absolute_cache_paths_agree() {
     let namespace = if cn { "qoder-cn" } else { "qoder" };
     let entries = || {
         let directory = qoder_observation_dir().with_file_name(namespace);
-        std::fs::read_dir(directory).into_iter().flatten()
+        std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "bin"))
     };
@@ -1149,7 +1165,10 @@ async fn test_qoder_jsonl_relative_and_absolute_cache_paths_agree() {
         )
         .unwrap();
 
-        let options = [options_for(PathBuf::from(".").join(slug)), options_for(absolute)];
+        let options = [
+            options_for(PathBuf::from(".").join(slug)),
+            options_for(absolute),
+        ];
         let scan =
             |index: usize| parse_local_unified_messages_with_pricing(options[index].clone(), None);
         let cold = scan(first).await.unwrap();
@@ -1173,7 +1192,11 @@ async fn test_qoder_jsonl_relative_and_absolute_cache_paths_agree() {
         assert_eq!(expected.len(), 2);
         assert_eq!(total_tokens(&expected), 34);
         for message in &expected {
-            assert!(message.dedup_key.as_deref().unwrap().starts_with(&format!("qoder:{namespace}:")));
+            assert!(message
+                .dedup_key
+                .as_deref()
+                .unwrap()
+                .starts_with(&format!("qoder:{namespace}:")));
         }
         assert!(expected
             .iter()
@@ -1232,7 +1255,10 @@ async fn test_qoder_cache_prunes_broken_links_not_inaccessible_targets() {
 
     std::fs::remove_file(target).unwrap();
     assert!(link.symlink_metadata().unwrap().is_symlink());
-    assert_eq!(link.metadata().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(
+        link.metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
     assert!(scan().await.unwrap().is_empty());
     assert!(!shard.exists());
     assert!(link.symlink_metadata().unwrap().is_symlink());
@@ -1290,7 +1316,11 @@ async fn test_qoder_cache_sweep_advances_across_processes() {
     let shards: Vec<_> = qoder_observation_entries().collect();
     assert_eq!(shards.len(), sources.len());
     let last_name = shards.iter().max().unwrap();
-    let past_old_limit = shards.iter().skip(258).find(|path| *path != last_name).unwrap();
+    let past_old_limit = shards
+        .iter()
+        .skip(258)
+        .find(|path| *path != last_name)
+        .unwrap();
     for shard in [last_name, past_old_limit] {
         let name = shard.file_name().unwrap().to_str().unwrap();
         let source = sources
@@ -1301,7 +1331,10 @@ async fn test_qoder_cache_sweep_advances_across_processes() {
     }
 
     run_qoder_test_child(&mut sweep());
-    assert!(last_name.is_file(), "the first page cannot reach the last shard");
+    assert!(
+        last_name.is_file(),
+        "the first page cannot reach the last shard"
+    );
 
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -1332,7 +1365,10 @@ async fn test_qoder_cache_sweep_advances_across_processes() {
     assert!(!last_name.exists());
     assert!(!past_old_limit.exists());
     assert_eq!(qoder_observation_entries().count(), shards.len() - 2);
-    for path in shards.iter().filter(|path| *path != last_name && *path != past_old_limit) {
+    for path in shards
+        .iter()
+        .filter(|path| *path != last_name && *path != past_old_limit)
+    {
         assert!(path.is_file(), "keep live sources outside the current scan");
     }
 }
@@ -1353,7 +1389,9 @@ async fn test_qoder_cache_removes_only_owned_orphans() {
     assert_eq!(total_tokens(&scan(home.path()).await.unwrap()), 17);
     let orphan = qoder_observation_entries().next().unwrap();
     assert_eq!(total_tokens(&scan(other_home.path()).await.unwrap()), 17);
-    let retained = qoder_observation_entries().find(|path| path != &orphan).unwrap();
+    let retained = qoder_observation_entries()
+        .find(|path| path != &orphan)
+        .unwrap();
 
     let foreign = qoder_observation_dir().join("00.bin");
     let legacy = qoder_observation_dir().join(format!("observations-{}.bin", "0".repeat(64)));
@@ -1364,9 +1402,15 @@ async fn test_qoder_cache_removes_only_owned_orphans() {
     std::fs::remove_file(&db).unwrap();
     assert!(scan(home.path()).await.unwrap().is_empty());
     assert!(!orphan.exists());
-    assert!(retained.exists(), "a live source outside this scan must be kept");
+    assert!(
+        retained.exists(),
+        "a live source outside this scan must be kept"
+    );
     assert_eq!(std::fs::read(foreign).unwrap(), b"another cache");
-    assert!(misnamed.is_file(), "the name must match the stored source path");
+    assert!(
+        misnamed.is_file(),
+        "the name must match the stored source path"
+    );
     assert_eq!(
         std::fs::read(legacy).unwrap(),
         b"\x01\x05\x09legacy observation without a path"
@@ -1404,7 +1448,10 @@ async fn test_qoder_ide_caches_only_a_complete_read() {
 
     writer.execute("DELETE FROM fixture", []).unwrap();
     assert!(scan().await.unwrap().is_empty());
-    assert!(has_qoder_cache_entry(), "a complete empty scan is cacheable");
+    assert!(
+        has_qoder_cache_entry(),
+        "a complete empty scan is cacheable"
+    );
 
     writer
         .execute(
@@ -1483,7 +1530,9 @@ async fn test_qoder_measured_request_time_beats_earlier_file_mtime() {
     let transcript = home.path().join(".qoder/projects/-repo/sess-cli.jsonl");
     write_jsonl(
         &transcript,
-        &[r#"{"type":"assistant","sessionId":"sess-cli","message":{"model":"claude-sonnet-4-6","provider":"openrouter","usage":{"output_tokens":40,"request_id":"shared"}}}"#],
+        &[
+            r#"{"type":"assistant","sessionId":"sess-cli","message":{"model":"claude-sonnet-4-6","provider":"openrouter","usage":{"output_tokens":40,"request_id":"shared"}}}"#,
+        ],
     );
     std::fs::OpenOptions::new()
         .write(true)
@@ -1493,9 +1542,10 @@ async fn test_qoder_measured_request_time_beats_earlier_file_mtime() {
         .unwrap();
 
     // Warm the transcript before the measured IDE observation is discovered.
-    let transcript_only = parse_local_unified_messages_with_pricing(qoder_options(home.path()), None)
-        .await
-        .unwrap();
+    let transcript_only =
+        parse_local_unified_messages_with_pricing(qoder_options(home.path()), None)
+            .await
+            .unwrap();
     assert_eq!(transcript_only.len(), 1);
     assert_eq!(transcript_only[0].date, "2026-11-06");
     assert_eq!(transcript_only[0].provider_id, "openrouter");
@@ -1577,7 +1627,9 @@ async fn test_qoder_provider_evidence_follows_only_the_winning_model() {
         &home
             .path()
             .join(".qoder/logs/sessions/-repo/sess-cli/segments/run.jsonl"),
-        &[r#"{"ts":"2026-11-07T10:00:01Z","type":"model.response.completed","request_id":"same-model","data":{"model":"gfmodel","input_tokens":60}}"#],
+        &[
+            r#"{"ts":"2026-11-07T10:00:01Z","type":"model.response.completed","request_id":"same-model","data":{"model":"gfmodel","input_tokens":60}}"#,
+        ],
     );
 
     let messages = assert_qoder_cache_parity(home.path(), None).await;
@@ -1618,7 +1670,9 @@ async fn test_qoder_late_report_replaces_business_fallback_slot() {
     }
     let home = common::temp_home();
     write_jsonl(
-        &home.path().join(".qoder/projects/-repo/sess-fragments.jsonl"),
+        &home
+            .path()
+            .join(".qoder/projects/-repo/sess-fragments.jsonl"),
         &[
             r#"{"type":"assistant","timestamp":"2026-11-07T10:00:00Z","businessModelKey":"qmodel","message":{"id":"m1","model":"auto","usage":{"input_tokens":100}}}"#,
             r#"{"type":"assistant","timestamp":"2026-11-07T10:00:01Z","message":{"id":"m1","model":"dfmodel","usage":{"output_tokens":10,"request_id":"real"}}}"#,
@@ -1626,7 +1680,9 @@ async fn test_qoder_late_report_replaces_business_fallback_slot() {
         ],
     );
     write_jsonl(
-        &home.path().join(".qoder/projects/-repo/sess-inherited.jsonl"),
+        &home
+            .path()
+            .join(".qoder/projects/-repo/sess-inherited.jsonl"),
         &[
             r#"{"type":"user","timestamp":"2026-11-07T10:00:59Z","businessModelKey":"qmodel","message":{"content":"next"}}"#,
             r#"{"type":"assistant","timestamp":"2026-11-07T10:01:00Z","message":{"id":"m2","model":"auto","usage":{"input_tokens":20}}}"#,
@@ -1638,9 +1694,15 @@ async fn test_qoder_late_report_replaces_business_fallback_slot() {
     assert_eq!(messages[0].model_id, "dfmodel");
     assert_eq!(messages[0].provider_id, "qoder");
     assert_eq!(messages[0].duration_ms, Some(2000));
-    assert_eq!(messages[0].dedup_key.as_deref(), Some("qoder:qoder:req:real"));
+    assert_eq!(
+        messages[0].dedup_key.as_deref(),
+        Some("qoder:qoder:req:real")
+    );
     assert_eq!(messages[1].model_id, "gfmodel");
-    assert_eq!(messages[1].dedup_key.as_deref(), Some("qoder:qoder:req:business"));
+    assert_eq!(
+        messages[1].dedup_key.as_deref(),
+        Some("qoder:qoder:req:business")
+    );
     assert_eq!(buckets(&messages), (120, 14, 0, 0));
 }
 
@@ -1715,16 +1777,23 @@ async fn test_qoder_reported_slots_beat_named_ide_session_default() {
     assert_locked();
 
     write_jsonl(
-        &home.path().join(".qoder/projects/-repo/sess-reported.jsonl"),
-        &[r#"{"type":"assistant","timestamp":"2026-11-07T10:01:00Z","message":{"model":"gfmodel","usage":{"input_tokens":100,"output_tokens":50,"request_id":"reported"}}}"#],
+        &home
+            .path()
+            .join(".qoder/projects/-repo/sess-reported.jsonl"),
+        &[
+            r#"{"type":"assistant","timestamp":"2026-11-07T10:01:00Z","message":{"model":"gfmodel","usage":{"input_tokens":100,"output_tokens":50,"request_id":"reported"}}}"#,
+        ],
     );
     write_jsonl(
-        &home.path().join(".qoder/projects/-repo/sess-fallback.jsonl"),
-        &[r#"{"type":"assistant","timestamp":"2026-11-07T10:01:01Z","businessModelKey":"qmodel","message":{"model":"auto","usage":{"input_tokens":50,"output_tokens":5,"request_id":"fallback"}}}"#],
+        &home
+            .path()
+            .join(".qoder/projects/-repo/sess-fallback.jsonl"),
+        &[
+            r#"{"type":"assistant","timestamp":"2026-11-07T10:01:01Z","businessModelKey":"qmodel","message":{"model":"auto","usage":{"input_tokens":50,"output_tokens":5,"request_id":"fallback"}}}"#,
+        ],
     );
-    let scan = || {
-        parse_local_unified_messages_with_pricing(qoder_options(home.path()), Some(&pricing))
-    };
+    let scan =
+        || parse_local_unified_messages_with_pricing(qoder_options(home.path()), Some(&pricing));
     let messages = scan().await.unwrap();
     assert_eq!(scan().await.unwrap(), messages);
     assert_locked();
@@ -1819,7 +1888,9 @@ async fn test_qoder_config_dir_overrides_are_honoured() {
     for root in [&intl, &cn] {
         write_jsonl(
             &root.join("logs/sessions/-repo/segment-only/segments/run.jsonl"),
-            &[r#"{"ts":"2026-11-07T12:00:00Z","type":"model.response.completed","request_id":"same-segment-id","data":{"model":"qmodel","input_tokens":50,"output_tokens":5}}"#],
+            &[
+                r#"{"ts":"2026-11-07T12:00:00Z","type":"model.response.completed","request_id":"same-segment-id","data":{"model":"qmodel","input_tokens":50,"output_tokens":5}}"#,
+            ],
         );
     }
     write_ide_request(

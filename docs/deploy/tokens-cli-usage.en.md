@@ -143,10 +143,10 @@ Preview first: `--dry-run` (sh) or `-DryRun` (ps1) prints the install, logout, a
 
 ```bash
 # macOS / Linux (pinned ref, not a moving branch)
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<production-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.sh | bash -s -- https://<production-domain>
 
 # Windows
-iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.ps1) } -Site https://<production-domain>"
+iex "& { $(irm https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.ps1) } -Site https://<production-domain>"
 ```
 
 The script URL points at an immutable ref (a tag or a pinned commit, never a branch). At release, `scripts/set-version.sh <version>` advances `PINNED_SCRIPTS_REF` in `web/src/lib/scriptsRef.ts` to the `v<version>` about to be created, and replaces the old ref in this manual and the READMEs. The order is fixed: set-version, commit, tag, deploy. It does not scan tags. Historical tags (`v27.0.0` / `v27.0.1`) do not contain the pre-install scripts, so a scan would 404. An emergency override is the `TOKENS_SCRIPTS_REF` env var. It accepts only `vX.Y.Z[-prerelease]` or a 40-character SHA; an invalid value falls back to the pin. The site build also copies the script to `https://<production-domain>/pre-install-tokens.sh` as an alternate download.
@@ -225,7 +225,7 @@ Your existing PowerShell `$PROFILE` function continues to apply automatically �
 tokens submit
 ```
 
-Running `tokens submit` automatically supersedes corrected Antigravity, OpenCode, and Codex history. A normal resubmit keeps the stored count when a scan at the same parser revision reports fewer tokens.
+Running `tokens submit` automatically supersedes corrected Antigravity, OpenCode, and Codex history. Antigravity CLI uses submission provenance revision 3 after deduplicating responses shared by forked conversations. A normal resubmit keeps the stored count when a scan at the same parser revision reports fewer tokens. If missing pricing leaves a model’s usage at `$0.00`, `tokens submit` warns but still submits the usage.
 
 If a previous submission counted a Cindy copy of a Codex rollout twice, run a scoped replacement on the same device after checking that its local logs cover every day you want to replace. For example:
 
@@ -243,8 +243,16 @@ tokens submit -c grok --replace --since 2026-12-01 --until 2026-12-03
 
 ### Local scanning and the site catalog
 
-The site catalog accepts 67 client types. This fork’s CLI scans 64 of them, including Raven, Raycast Agents, and Alma. The site accepts submissions for `artex`, `factory-cloud`, and `new-api` without scanning them locally.
+The site catalog accepts 69 client types. This fork’s CLI scans 66 of them, including Zhanlu (湛卢), Ada, Raven, Raycast Agents, and Alma. The site accepts submissions for `artex`, `factory-cloud`, and `new-api` without scanning them locally.
+
+Zhanlu uses its own SQLite databases under `$XDG_DATA_HOME/zhanlu/` (default `~/.local/share/zhanlu/`) and is counted separately from OpenCode. Ada uses `$ADA_DB` or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`) and deduplicates saved calls by message ID across forks and clones.
 
 Run the CLI on the machine that hosts [Lody](https://github.com/LodyAI/Lody) to discover sessions from its isolated profiles and Magpie gateway under `~/.lody`, `~/.lody-oss`, and `LODY_DATA_DIR`. Usage counts toward the underlying clients rather than a separate Lody entry.
 
 Run the CLI on the machine that hosts Cindy to discover its local Claude Code, Codex CLI and Pi sessions. Under Cindy’s app data, the CLI scans both `pi-agent-home/sessions` and Pi subagents in `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions`. If a Cindy agent sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to a Cindy-managed directory, Tokens still scans the corresponding default `~/.claude` or `~/.codex` directory. A blank `CODEX_HOME` falls back to `~/.codex`.
+
+### Amp account usage
+
+Install and sign in to the local `amp` CLI, then run `tokens amp sync` to opt in. It reconciles thread exports with daily account model summaries for today and yesterday. Use `tokens amp sync --days 30` to request the last 30 days (`--days` accepts 1–365, including today). Only usage metadata is cached, never prompts, replies, tool output, or thread titles.
+
+With a fresh fork CLI configuration, automatic refresh on `tokens submit` or `tokens serve` requires a completed explicit sync. The upstream binary installed by `/install.sh` can write sync state after a partial run, and the fork honors existing legacy state. For either binary, submit Amp cloud and daily usage with ordinary `tokens submit`. The fork refuses `--replace` for these sources even after `--force`; the upstream binary may allow it and delete previously reported days. See [Amp thread sync](../../README.md#amp-thread-sync) for cache and recovery details.

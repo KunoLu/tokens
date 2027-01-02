@@ -1,11 +1,15 @@
-export type Period =
-  | "all"
-  | "month"
-  | "last-month"
-  | "week"
-  | "today"
-  | "yesterday"
-  | "custom";
+export const VALID_PERIODS = [
+  "all",
+  "month",
+  "last-month",
+  "week",
+  "today",
+  "yesterday",
+  "year",
+  "last-year",
+  "custom",
+] as const;
+export type Period = (typeof VALID_PERIODS)[number];
 export type SortBy = "tokens" | "cost";
 
 export interface LeaderboardTeamRef {

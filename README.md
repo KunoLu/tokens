@@ -103,7 +103,7 @@ clear old credentials, and pin it to your site — runnable straight from the
 repo's public GitHub (pinned to a reviewed tag or commit, never a moving branch):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.3/pre-install-tokens.sh | bash -s -- https://<your-domain>
+curl -fsSL https://raw.githubusercontent.com/KunoLu/tokens/v1.1.4/pre-install-tokens.sh | bash -s -- https://<your-domain>
 ```
 
 After onboarding, `enable-tokens-service.sh` (Linux) and
@@ -170,8 +170,8 @@ Production is a Node server plus a Postgres database, both yours:
 
 ## Supported clients
 
-The site catalog accepts 67 client types. This fork's CLI scans 64 of them,
-including Raven, Raycast Agents, and Alma. The site also accepts `artex`,
+The site catalog accepts 69 client types. This fork's CLI scans 66 of them,
+including Zhanlu (湛卢), Ada, Raven, Raycast Agents, and Alma. The site also accepts `artex`,
 `factory-cloud`, and `new-api` submissions without scanning them locally.
 
 The docs page lists Orca, Paseo, and Cindy as discovery platforms. Their sessions
@@ -222,6 +222,8 @@ does not republish them as `27.x`.
 | Mizar | `~/.mizar/sessions/` (override with `MIZAR_SESSIONS_DIR` or `MIZAR_HOME`) |
 | Freehand | `~/.freehand/sessions/` and `~/.freehand/trace/` (override with `FREEHAND_HOME`) |
 | Mistral Vibe | `~/.vibe/logs/session/unified/` (override with `VIBE_HOME`) |
+| Zhanlu (湛卢) | `$XDG_DATA_HOME/zhanlu/zhanlu.db` and `zhanlu-<channel>.db` (defaults to `~/.local/share/zhanlu/`); add databases outside that directory with `scanner.zhanluDbPaths`. Usage is separate from OpenCode. |
+| Ada | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`); saved model calls sharing a message ID count once across forks and clones. |
 
 </details>
 
@@ -235,12 +237,15 @@ Clients that expose usage only through an account API need a sync step first —
 `tokens warp sync` — after which they submit like everything else.
 Antigravity needs that sync only on older builds: current Antigravity and
 Antigravity - Insiders conversation databases are read directly
-(`tokens antigravity status` shows which ones were found).
+(`tokens antigravity status` shows which ones were found). Antigravity CLI
+submissions use provenance revision 3 so a resubmit can correct duplicate
+responses shared by forked conversations.
 
 Pricing comes from [LiteLLM](https://github.com/BerriAI/litellm),
 [OpenRouter](https://openrouter.ai) and
 [models.dev](https://github.com/anomalyco/models.dev), with the best matching
-rate used per model.
+rate used per model. `tokens submit` warns when missing pricing leaves
+token usage at `$0.00`; it still submits the usage.
 
 ### Amp thread sync
 
@@ -271,27 +276,36 @@ tool output, or thread titles. The config directory is normally
 `~/.config/tokens` on macOS and Linux and can be overridden with
 `TOKENS_CONFIG_DIR`; `tokens amp status` shows the resolved cache path.
 
-Once an explicit sync writes `<tokens config dir>/amp-cache/state.json`,
-`tokens submit` and `tokens serve` refresh the cache incrementally when the
-submission includes Amp. They do not contact Amp before this opt-in.
+With this fork's CLI and a fresh configuration, `tokens submit` and `tokens serve`
+refresh Amp only after an explicit sync completes and records opt-in in
+`<tokens config dir>/amp-cache/state.json`. The upstream binary installed by
+`/install.sh` can leave state after a partial sync. This fork honors existing
+legacy state, so an imported cache may already have automatic refresh enabled.
 If the first sync is interrupted or only partly succeeds, run `tokens amp sync`
 again yourself. Having a cached thread alone does not enable automatic refresh.
 `amp status --json` reports `pending` (known updates not yet exported) separately
 from `autoRefreshEnabled`. A successful export alone does not enable refresh.
 If a refresh fails, ordinary submissions continue using the existing cache.
-Use ordinary `tokens submit` after Amp cloud sync. `--replace` accepts only
-legacy local Amp history: it refuses a configuration that has started cloud
-sync or contains an `amp-cache` directory, even after a successful `--force`.
-Exports cannot prove that every previously reported day is present. The scanner also reads
+Use ordinary `tokens submit` after Amp cloud sync. This fork accepts `--replace`
+only for legacy local Amp history. It refuses a configuration that has started
+cloud sync or contains an `amp-cache` directory, even after a successful
+`--force`. The upstream binary may not refuse it. Do not use Amp `--replace`
+after cloud sync with either binary: incomplete history can delete previously
+reported days. The scanner also reads
 legacy files from `~/.local/share/amp/threads/` (or
 `$XDG_DATA_HOME/amp/threads/`). If both sources contain usable measurements
 for the same thread ID, only the synced copy counts.
 
-Amp exports only the main agent's requests. They exclude subagent (`Task`)
-requests and system-model requests such as title generation. In one upstream
-sample, synced token totals were about 15% below `amp usage`; the gap is not
-guaranteed. A first sync can also miss older threads absent from `threads list`:
-`threads search` returns only the 100 most recently active threads.
+Thread exports cover only the main agent. To reconcile missing subagent and
+system-model usage, sync checks the daily account model summaries from
+`amp usage --details` for today and yesterday in the CLI's reporting time zone.
+Use `tokens amp sync --days 30` to backfill 30 days (`--days` accepts 1–365,
+including today). The `amp-cache/daily/` files retain only day boundaries,
+fetch time, and per-model token counts, not prompts or thread titles. Valid
+summaries fill gaps without double-counting the thread usage or adding session
+activity. If a daily summary is unavailable or cannot be reconciled, usable
+thread data still counts. Older threads absent from `threads list` can still be
+missed: `threads search` returns only the 100 most recently active threads.
 Between syncs, an agent-only update can also fall outside that window while
 the listed update time stays unchanged. Use `--force` to refresh listed
 threads in this case; it cannot recover undiscovered threads.

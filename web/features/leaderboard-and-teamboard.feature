@@ -151,9 +151,10 @@ Feature: 排行榜与团队榜
 
   Rule: Teamboard 保留 Leaderboard 的 Period、Sort by、搜索与分页
 
-    Scenario: Period 五选一
-      Given 访客在团队榜页选中公开团队 "Neon Ravens"
-      Then 页面提供 "All time"、"Today"、"Week"、"Month"、"Last month" 五个 Period 选项
+    # 覆盖: tests/e2e/teamboard.spec.ts。
+    Scenario: Period 七选一
+      Given 访客打开团队榜页
+      Then 页面提供 "All time"、"Today"、"Week"、"Month"、"Last month"、"Year"、"Last year" 七个 Period 选项
       And 默认选中 "All time"
 
     Scenario: 切换 Period 后按该周期重新统计
@@ -189,6 +190,19 @@ Feature: 排行榜与团队榜
       Then 返回该团队的成员榜单而不是团队列表
       When 访客请求 "/api/teamboard" 且不带 "teamId"
       Then 返回筛选器可用的团队列表
+
+  Rule: 排行榜和团队榜可以按 UTC 日历年统计用量
+
+    # 范围覆盖: web/src/lib/leaderboard/getLeaderboard.test.ts；筛选入口覆盖: tests/e2e/teamboard.spec.ts。
+    Scenario Outline: 只统计所选年度的日用量
+      Given 当前 UTC 日期为 2025 年 1 月 1 日，且榜单在两个年度均有日用量
+      When 访客把排行榜或团队榜的 Period 切换为 "<周期>"
+      Then 榜单包含从 "<开始日期>" 至 "<结束日期>" 的用量，含首尾两日
+
+      Examples:
+        | 周期      | 开始日期   | 结束日期   |
+        | Year      | 2025-01-01 | 2025-01-01 |
+        | Last year | 2024-01-01 | 2024-12-31 |
 
   Rule: 封禁用户不出现在任何榜单
 

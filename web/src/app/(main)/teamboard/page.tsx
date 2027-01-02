@@ -14,7 +14,7 @@ import {
   resolveSortByParam,
 } from "@/lib/leaderboard/constants";
 import { isValidDateString, parseCustomDateRange } from "@/lib/leaderboard/dateRange";
-import type { Period, SortBy } from "@/lib/leaderboard/types";
+import { VALID_PERIODS, type Period, type SortBy } from "@/lib/leaderboard/types";
 import { SITE_URL } from "@/lib/site";
 import { ogImageUrl } from "@/lib/og/ogImage";
 import { TeamboardClient } from "@/components/teamboard/Teamboard";
@@ -49,8 +49,6 @@ function isMissingDatabaseUrl(error: unknown): boolean {
   );
 }
 
-const VALID_PERIODS: Period[] = ["all", "month", "last-month", "week", "today", "custom"];
-
 interface PageProps {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }
@@ -77,7 +75,7 @@ export default async function TeamboardPage({ searchParams }: PageProps) {
 
   const periodParam = typeof params.period === "string" ? params.period : null;
   let period: Period =
-    periodParam && VALID_PERIODS.includes(periodParam as Period)
+    periodParam && periodParam !== "yesterday" && VALID_PERIODS.includes(periodParam as Period)
       ? (periodParam as Period)
       : "all";
 

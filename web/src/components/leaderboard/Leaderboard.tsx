@@ -70,6 +70,8 @@ export const PERIODS: ReadonlyArray<{ value: Period }> = [
   { value: "week" },
   { value: "month" },
   { value: "last-month" },
+  { value: "year" },
+  { value: "last-year" },
 ];
 
 // Shared with the Teamboard, which renders the same period chrome. `custom`
@@ -82,6 +84,8 @@ export const PERIOD_LABEL_KEYS: Record<Period, string> = {
   week: "leaderboard.period.week",
   month: "leaderboard.period.month",
   "last-month": "leaderboard.period.lastMonth",
+  year: "leaderboard.period.year",
+  "last-year": "leaderboard.period.lastYear",
   custom: "leaderboard.period.allTime",
 };
 
@@ -581,9 +585,8 @@ export default function Leaderboard({
           targets stay at 40px on mobile; the desktop row tightens to 32px
           where the pointer is precise. */}
       <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
-        {/* The six periods do not fit on a narrow screen, so the row scrolls
-            horizontally rather than wrapping into a ragged block. */}
-        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:overflow-visible sm:px-0 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* Scroll the periods on narrow screens instead of wrapping them. */}
+        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 md:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Base UI's ToggleGroup is array-valued even in single-select mode. */}
           <ToggleGroup
             value={[period]}

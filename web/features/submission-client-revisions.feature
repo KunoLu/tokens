@@ -18,6 +18,8 @@ Feature: 网站接收客户端用量与解析修正
       | raycast-agents |
       | alma           |
       | new-api        |
+      | zhanlu         |
+      | ada            |
 
   Scenario Outline: 新解析版本纠正同一设备的日用量
     Given <客户端> 的第 1 版解析将 3000 个 token 记在同一天
@@ -39,6 +41,17 @@ Feature: 网站接收客户端用量与解析修正
       | 客户端 |
       | hermes |
       | amp    |
+
+  Scenario: 接收 Antigravity CLI 第 3 版并纠正重复用量
+    Given 同一设备已提交 Antigravity CLI 第 2 版用量
+    When 该设备提交去重后的第 3 版用量
+    Then 网站接受第 3 版及其较低的用量
+    And 重放第 2 版不会恢复较高的用量
+
+  Scenario: 拒绝未知的 Antigravity CLI 第 4 版
+    Given 网站最高支持 Antigravity CLI 的第 3 版解析
+    When CLI 提交第 4 版用量
+    Then 网站拒绝提交
 
   Scenario: 同一设备显式纠正 Codex 历史重复用量
     Given 同设备已有重复计入的 Codex 用量和其他客户端的历史

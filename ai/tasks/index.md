@@ -38,6 +38,7 @@
 - [20261226-v112-pr1-scanners-clients](20261226-v112-pr1-scanners-clients/task.md)
 - [20261226-v112-pr2-release-1.1.2](20261226-v112-pr2-release-1.1.2/task.md)
 - [20261227-v113-sync-v27.5.6](20261227-v113-sync-v27.5.6/task.md)
+- [20270102-v114-sync-v27.5.7](20270102-v114-sync-v27.5.7/task.md)
 - [brand-sweep](archive/2026-Q3/brand-sweep/task.md)
 - [prod-docker-assets](archive/2026-Q3/prod-docker-assets/task.md)
 - [scripts-ref-and-automation](archive/2026-Q3/scripts-ref-and-automation/task.md)

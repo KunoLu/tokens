@@ -1,5 +1,6 @@
 /**
- * Generate src/lib/embed/clientLogos.generated.ts from @lobehub/icons-static-svg.
+ * Generate src/lib/embed/clientLogos.generated.ts from @lobehub/icons-static-svg
+ * and local brand SVGs.
  *
  * Embed cards are standalone SVG responses (CSP `default-src 'none'` and
  * GitHub's camo proxy both block external image fetches), so client logos must
@@ -79,14 +80,14 @@ const DROPPED_ROOT_ATTRS = new Set([
   "class",
 ]);
 
-function parseIcon(slug: string): ParsedIcon {
-  const raw = readFileSync(join(iconsDir, `${slug}.svg`), "utf8");
+function parseIcon(file: string): ParsedIcon {
+  const raw = readFileSync(file, "utf8");
   const rootMatch = raw.match(/^<svg\s([^>]*)>([\s\S]*)<\/svg>\s*$/);
-  if (!rootMatch) throw new Error(`Unexpected SVG shape for ${slug}`);
+  if (!rootMatch) throw new Error(`Unexpected SVG shape for ${file}`);
   const [, rootAttrsRaw, bodyRaw] = rootMatch;
 
   const viewBoxMatch = rootAttrsRaw.match(/viewBox="([^"]+)"/);
-  if (!viewBoxMatch) throw new Error(`Missing viewBox for ${slug}`);
+  if (!viewBoxMatch) throw new Error(`Missing viewBox for ${file}`);
 
   const keptAttrs: string[] = [];
   for (const attr of rootAttrsRaw.matchAll(/([a-zA-Z-]+)="([^"]*)"/g)) {
@@ -101,8 +102,13 @@ function parseIcon(slug: string): ParsedIcon {
   };
 }
 
-const entries = Object.entries(CLIENT_ICON_SLUGS).map(([client, slug]) => {
-  const icon = parseIcon(slug);
+const iconFiles: Array<[string, string]> = Object.entries(CLIENT_ICON_SLUGS).map(
+  ([client, slug]) => [client, join(iconsDir, `${slug}.svg`)],
+);
+iconFiles.push(["zhanlu", join(here, "../../.github/assets/client-zhanlu.svg")]);
+
+const entries = iconFiles.map(([client, file]) => {
+  const icon = parseIcon(file);
   return `  ${JSON.stringify(client)}: {\n    viewBox: ${JSON.stringify(icon.viewBox)},\n    rootAttrs: ${JSON.stringify(icon.rootAttrs)},\n    mono: ${icon.mono},\n    body: ${JSON.stringify(icon.body)},\n  },`;
 });
 
@@ -128,5 +134,5 @@ ${entries.join("\n")}
 
 writeFileSync(outFile, output);
 console.log(
-  `Wrote ${Object.keys(CLIENT_ICON_SLUGS).length} client logos to ${outFile}`,
+  `Wrote ${entries.length} client logos to ${outFile}`,
 );

@@ -7,10 +7,7 @@ use std::path::{Path, PathBuf};
 use tokens_core::pricing::{litellm::ModelPricing, PricingService};
 use tokens_core::scanner::ScannerSettings;
 use tokens_core::sessions::junie::parse_junie_file;
-use tokens_core::{
-    parse_local_unified_messages_with_pricing_uncached,
-    LocalParseOptions,
-};
+use tokens_core::{parse_local_unified_messages_with_pricing_uncached, LocalParseOptions};
 
 fn write_junie_session(home: &Path, session_id: &str, events: &str) -> PathBuf {
     let session_dir = home.join(".junie/sessions").join(session_id);

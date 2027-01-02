@@ -72,7 +72,10 @@ async fn assert_lane_usage(home: &Path, client: ClientId, expected: &[i64], turn
     unified_totals.sort_unstable();
     assert_eq!(unified_totals, expected, "streaming report lane");
     assert_eq!(
-        messages.iter().filter(|message| message.is_turn_start).count(),
+        messages
+            .iter()
+            .filter(|message| message.is_turn_start)
+            .count(),
         turns,
         "hourly turn evidence"
     );
@@ -287,9 +290,16 @@ fn fork_compaction_at_parent_baseline_survives_late_replays() {
         lines.extend([settlement, parent]);
         write_jsonl(&path, &lines);
         let messages = parse_codex_file(&path);
-        assert_eq!(messages.len(), 1, "intervening replay: {intervening_replay}");
+        assert_eq!(
+            messages.len(),
+            1,
+            "intervening replay: {intervening_replay}"
+        );
         assert_eq!(messages[0].tokens.total(), 540);
-        assert_eq!(messages[0].dedup_key.as_deref(), Some("codex:response:019fcf70-2222-7000-8000-000000000001:child-summary"));
+        assert_eq!(
+            messages[0].dedup_key.as_deref(),
+            Some("codex:response:019fcf70-2222-7000-8000-000000000001:child-summary")
+        );
     }
 }
 
@@ -452,7 +462,8 @@ fn codex_compaction_matches_empty_total_without_establishing_a_baseline() {
 #[tokio::test]
 async fn codex_preserves_request_evidence_when_the_model_arrives_later() {
     const META: &str = r#"{"type":"session_meta","payload":{"id":"model-evidence"}}"#;
-    const MODEL: &str = r#"{"type":"turn_context","payload":{"turn_id":"turn-1","model":"claude-sonnet-4-6"}}"#;
+    const MODEL: &str =
+        r#"{"type":"turn_context","payload":{"turn_id":"turn-1","model":"claude-sonnet-4-6"}}"#;
     const PROMPT: &str = r#"{"timestamp":"2026-09-01T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Inspect the parser."}}"#;
     const COMPACTION: &[&str] = &[
         r#"{"type":"token_usage_record","payload":{"response_id":"summary","usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":40}}}"#,
@@ -501,11 +512,14 @@ async fn codex_preserves_request_evidence_when_the_model_arrives_later() {
 async fn codex_preserves_distinct_turns_with_the_same_last_only_end_time() {
     const META: &str = r#"{"type":"session_meta","payload":{"id":"same-millisecond"}}"#;
     const CONTEXT: &str = r#"{"timestamp":"2026-09-01T10:00:01Z","type":"turn_context","payload":{"turn_id":"turn-1"}}"#;
-    const MODEL: &str = r#"{"type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-5-codex"}}"#;
+    const MODEL: &str =
+        r#"{"type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-5-codex"}}"#;
     const PROMPT: &str = r#"{"timestamp":"2026-09-01T10:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Inspect the parser."}}"#;
     const USAGE: &str = r#"{"timestamp":"2026-09-01T10:00:04.123Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":2}}}}"#;
 
-    let second_context = CONTEXT.replace("turn-1", "turn-2").replace("10:00:01", "10:00:02");
+    let second_context = CONTEXT
+        .replace("turn-1", "turn-2")
+        .replace("10:00:01", "10:00:02");
     let second_model = MODEL.replace("turn-1", "turn-2");
     let second_prompt = PROMPT.replace("10:00:01", "10:00:02");
     let known = [
@@ -560,7 +574,9 @@ async fn codex_dedups_untimed_copies_without_merging_distinct_calls() {
     let live = home
         .path()
         .join(".codex/sessions/2026/09/01/rollout-live.jsonl");
-    let archived = home.path().join(".codex/archived_sessions/rollout-copy.jsonl");
+    let archived = home
+        .path()
+        .join(".codex/archived_sessions/rollout-copy.jsonl");
     let mut lines = vec![
         r#"{"type":"session_meta","payload":{"id":"untimed-session","model_provider":"openai"}}"#,
         r#"{"type":"turn_context","payload":{"model":"gpt-5-codex"}}"#,
@@ -601,7 +617,12 @@ async fn trae_copy_dialects_conserve_single_source_usage() {
             [540].as_slice(),
             [540].as_slice(),
         ),
-        (RESPONSE, [ZERO_MARKER].as_slice(), [17].as_slice(), [].as_slice()),
+        (
+            RESPONSE,
+            [ZERO_MARKER].as_slice(),
+            [17].as_slice(),
+            [].as_slice(),
+        ),
     ] {
         for authoritative_is_archive in [false, true] {
             let home = common::temp_home();
@@ -740,7 +761,11 @@ fn trae_response_usage_splits_inclusive_and_disjoint_cache_buckets() {
                 ]
             })
             .collect::<Vec<_>>(),
-        [[50, 40, 10, 10, 2], [100, 40, 10, 10, 2], [60, 40, 10, 10, 2]]
+        [
+            [50, 40, 10, 10, 2],
+            [100, 40, 10, 10, 2],
+            [60, 40, 10, 10, 2]
+        ]
     );
     assert_eq!(total_tokens(&messages), 396);
 }

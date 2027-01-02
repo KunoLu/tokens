@@ -280,9 +280,9 @@ test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page 
   );
 
   for (const [path, explanation, grokAdvice] of [
-    ["/docs", /accepts 67 client types.*scans 64 of them/i, /Grok.*deduplication.*check the local logs/],
-    ["/zh-CN/docs", /接受 67 个客户端.*扫描其中 64 个/, /Grok.*去重.*核实.*本地日志/],
-    ["/ja/docs", /67 種類のクライアント.*そのうち 64 種類をスキャン/, /Grok.*重複除外.*ローカルログ.*確認/],
+    ["/docs", /accepts 69 client types.*scans 66 of them.*72 entries/i, /Grok.*deduplication.*check the local logs/],
+    ["/zh-CN/docs", /接受 69 个客户端.*扫描其中 66 个.*72 项/, /Grok.*去重.*核实.*本地日志/],
+    ["/ja/docs", /69 種類のクライアント.*そのうち 66 種類をスキャン.*72 件/, /Grok.*重複除外.*ローカルログ.*確認/],
   ] as const) {
     const response = await page.goto(path);
     expect(response?.status()).toBe(200);
@@ -291,11 +291,11 @@ test("Docs 分开说明站点目录、CLI 扫描和发现入口", async ({ page 
     await expect(clients.getByText(/Orca.*Paseo.*Cindy/)).toBeVisible();
     for (const name of [
       "Orca", "Paseo", "Cindy", "Mizar", "Freehand", "Mistral Vibe",
-      "Raven", "Raycast Agents", "Alma", "New API",
+      "Raven", "Raycast Agents", "Alma", "New API", "湛卢", "Ada",
     ]) {
       await expect(clients.getByText(name, { exact: true })).toBeVisible();
     }
-    await expect(clients.getByRole("listitem")).toHaveCount(70);
+    await expect(clients.getByRole("listitem")).toHaveCount(72);
     const grokCommand = String.raw`tokens submit -c grok --replace --since \d{4}-\d{2}-\d{2} --until \d{4}-\d{2}-\d{2}`;
     await expect(page.getByText(grokAdvice)).toContainText(
       new RegExp(`${grokAdvice.source}.*${grokCommand}`),

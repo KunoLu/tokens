@@ -156,10 +156,14 @@ pub fn sessionize(messages: &[UnifiedMessage], idle_gap_ms: i64) -> Vec<SessionI
     let mut interner = SpanInterner::default();
     let spans: Vec<SessionSpan> = messages
         .iter()
-        .filter(|message| message.timestamp > 0)
+        .filter(|message| represents_session_activity(message))
         .map(|message| SessionSpan::from_message(message, &mut interner))
         .collect();
     sessionize_spans(&spans, &interner, idle_gap_ms)
+}
+
+pub(crate) fn represents_session_activity(message: &UnifiedMessage) -> bool {
+    message.timestamp > 0 && !crate::sessions::amp::is_daily_summary(message)
 }
 
 /// Derive session intervals from projected spans instead of whole messages.

@@ -1535,9 +1535,10 @@ fn test_parse_hermes_sqlite_excludes_ambiguous_model_times_on_a_b_a_switch() {
         ]
     );
 
-    for (model, input, output, expected_cost, expected_count) in
-        [("claude-sonnet-4", 401, 41, 0.4, 7), ("glm-5.2", 903, 93, 0.9, 0)]
-    {
+    for (model, input, output, expected_cost, expected_count) in [
+        ("claude-sonnet-4", 401, 41, 0.4, 7),
+        ("glm-5.2", 903, 93, 0.9, 0),
+    ] {
         let (tokens, cost, count) = usage_totals(messages.iter().filter(|m| m.model_id == model));
         assert_eq!(
             tokens,
@@ -1633,7 +1634,15 @@ fn test_parse_hermes_sqlite_preserves_unknown_bounds_when_grouping_task_rows() {
         let pieces: Vec<_> = messages
             .iter()
             .filter(|m| m.session_id == session)
-            .map(|m| (m.timestamp, m.tokens.input, m.tokens.output, m.cost, m.message_count))
+            .map(|m| {
+                (
+                    m.timestamp,
+                    m.tokens.input,
+                    m.tokens.output,
+                    m.cost,
+                    m.message_count,
+                )
+            })
             .collect();
         assert_eq!(
             pieces,
@@ -1778,7 +1787,14 @@ fn test_parse_hermes_databases_excludes_cross_database_model_overlaps_in_either_
         messages.sort_by_key(|m| m.timestamp);
         let pieces: Vec<_> = messages
             .iter()
-            .map(|m| (m.model_id.as_str(), m.timestamp, m.tokens.input, m.message_count))
+            .map(|m| {
+                (
+                    m.model_id.as_str(),
+                    m.timestamp,
+                    m.tokens.input,
+                    m.message_count,
+                )
+            })
             .collect();
         assert_eq!(
             pieces,

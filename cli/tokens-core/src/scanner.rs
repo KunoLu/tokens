@@ -52,6 +52,16 @@ pub struct ScannerSettings {
     /// auto-discovery.
     #[serde(default)]
     pub opencode_db_paths: Vec<PathBuf>,
+    /// Absolute paths to additional Zhanlu SQLite databases to scan.
+    ///
+    /// Mirrors `opencode_db_paths` for Zhanlu (湛卢): its sessions live in
+    /// `zhanlu*.db` files under `~/.local/share/zhanlu` by default, and this
+    /// list pins extra databases outside that data dir (for example an
+    /// archived batch store). Paths are merged into the auto-discovered
+    /// [`ScanResult::zhanlu_dbs`] list with the same stale-path and
+    /// sidecar filtering as OpenCode.
+    #[serde(default)]
+    pub zhanlu_db_paths: Vec<PathBuf>,
     /// Additional per-client scan roots loaded from settings.json.
     ///
     /// Keys use public client ids like `codex`, `gemini`, and `openclaw`
@@ -101,6 +111,12 @@ pub struct ScanResult {
     /// `opencode-nightly.db`, etc. See upstream logic in opencode's
     /// `packages/opencode/src/storage/db.ts` (`getChannelPath`).
     pub opencode_dbs: Vec<PathBuf>,
+    /// All Zhanlu (湛卢) SQLite databases discovered under the data dir.
+    ///
+    /// Zhanlu is an OpenCode fork: it writes the same schema to
+    /// `~/.local/share/zhanlu/zhanlu.db` (latest/beta/prod channels) or
+    /// `zhanlu-<channel>.db` for other channels.
+    pub zhanlu_dbs: Vec<PathBuf>,
     pub copilot_desktop_db: Option<PathBuf>,
     pub synthetic_db: Option<PathBuf>,
     pub kilo_db: Option<PathBuf>,
@@ -151,6 +167,7 @@ impl Default for ScanResult {
             files: std::array::from_fn(|_| Vec::new()),
             amp_synced_count: 0,
             opencode_dbs: Vec::new(),
+            zhanlu_dbs: Vec::new(),
             copilot_desktop_db: None,
             synthetic_db: None,
             kilo_db: None,
@@ -404,8 +421,7 @@ pub fn headless_roots_with_env_strategy(home_dir: &str, use_env_roots: bool) -> 
         // An empty override would be a root every path starts with, and joining
         // it would resolve client directories against the working directory, so
         // treat it as unset like the other directory overrides.
-        if let Some(path) =
-            std::env::var_os("TOKENS_HEADLESS_DIR").filter(|path| !path.is_empty())
+        if let Some(path) = std::env::var_os("TOKENS_HEADLESS_DIR").filter(|path| !path.is_empty())
         {
             return vec![PathBuf::from(path)];
         }
@@ -522,7 +538,10 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
         .filter_entry(|e| {
             if kwwk_sessions && e.depth() > 0 && e.file_type().is_dir() {
                 let name = e.file_name().to_string_lossy();
-                return !matches!(name.as_ref(), "node_modules" | ".git" | ".build" | "Pods" | "DerivedData");
+                return !matches!(
+                    name.as_ref(),
+                    "node_modules" | ".git" | ".build" | "Pods" | "DerivedData"
+                );
             }
             if !prune_extension_siblings || !e.file_type().is_dir() {
                 return true;
@@ -1054,7 +1073,9 @@ pub fn amp_sync_cache_root(home_dir: &str, use_env_roots: bool) -> PathBuf {
     let mut root = if use_env_roots {
         crate::paths::get_config_dir()
     } else {
-        PathRoot::Config.resolve_with_env_strategy(home_dir, false).into()
+        PathRoot::Config
+            .resolve_with_env_strategy(home_dir, false)
+            .into()
     };
     root.extend(["amp-cache", "threads"]);
     root
@@ -1856,6 +1877,20 @@ pub fn discover_openclaw_agent_dbs(agents_root: &Path) -> Vec<PathBuf> {
 ///
 /// Returns a sorted, deterministic list for stable downstream behavior.
 pub(crate) fn discover_opencode_dbs(data_dir: &Path) -> Vec<PathBuf> {
+    discover_channel_dbs(data_dir, "opencode")
+}
+
+/// Discover every Zhanlu (湛卢) SQLite database under the zhanlu data dir.
+///
+/// Zhanlu is an OpenCode fork and names its channel databases the same way:
+/// `zhanlu.db` for `latest`/`beta`/`prod` channels (or when channel dbs are
+/// disabled), and `zhanlu-<channel>.db` for any other channel. Sidecar files
+/// and anything that does not end in `.db` are ignored.
+pub(crate) fn discover_zhanlu_dbs(data_dir: &Path) -> Vec<PathBuf> {
+    discover_channel_dbs(data_dir, "zhanlu")
+}
+
+fn discover_channel_dbs(data_dir: &Path, base: &str) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
@@ -1873,7 +1908,7 @@ pub(crate) fn discover_opencode_dbs(data_dir: &Path) -> Vec<PathBuf> {
             }
             let path = entry.path();
             let name = path.file_name()?.to_str()?;
-            if !is_opencode_db_filename(name) {
+            if !is_channel_db_filename(name, base) {
                 return None;
             }
             Some(path)
@@ -1884,22 +1919,26 @@ pub(crate) fn discover_opencode_dbs(data_dir: &Path) -> Vec<PathBuf> {
     dbs
 }
 
-/// Returns true if `name` matches the opencode db naming rule:
-/// `opencode.db` or `opencode-<channel>.db` with `<channel>` drawn from the
-/// same `[a-zA-Z0-9._-]` character class that opencode's `getChannelPath`
-/// normalizes to. Sidecar files (`.db-wal`, `.db-shm`, `.db-journal`) are
-/// rejected because they do not end in `.db`.
-fn is_opencode_db_filename(name: &str) -> bool {
+/// Returns true if `name` matches the channel-suffixed db naming rule shared
+/// by OpenCode and forks that keep its storage layout (Zhanlu):
+/// `<base>.db` or `<base>-<channel>.db` with `<channel>` drawn from the same
+/// `[a-zA-Z0-9._-]` character class their `getChannelPath` normalizes to.
+/// Sidecar files (`.db-wal`, `.db-shm`, `.db-journal`) are rejected because
+/// they do not end in `.db`.
+fn is_channel_db_filename(name: &str, base: &str) -> bool {
     // Strip the trailing `.db` — reject anything else so WAL/SHM sidecars
     // (e.g. `opencode.db-wal`) are ignored.
     let stem = match name.strip_suffix(".db") {
         Some(stem) => stem,
         None => return false,
     };
-    if stem == "opencode" {
+    if stem == base {
         return true;
     }
-    let channel = match stem.strip_prefix("opencode-") {
+    let channel = match stem
+        .strip_prefix(base)
+        .and_then(|rest| rest.strip_prefix('-'))
+    {
         Some(channel) => channel,
         None => return false,
     };
@@ -1909,6 +1948,14 @@ fn is_opencode_db_filename(name: &str) -> bool {
     channel
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn is_opencode_db_filename(name: &str) -> bool {
+    is_channel_db_filename(name, "opencode")
+}
+
+fn is_zhanlu_db_filename(name: &str) -> bool {
+    is_channel_db_filename(name, "zhanlu")
 }
 
 /// Discover MiMo Code SQLite databases under the given data directory.
@@ -2230,7 +2277,14 @@ fn supports_extra_dir_scanning(client_id: ClientId) -> bool {
     // only reads its live ledger, never a provider's transcript tree.
     !matches!(
         client_id,
-        ClientId::Kilo | ClientId::Crush | ClientId::Goose | ClientId::RaycastAgents
+        ClientId::Kilo
+            | ClientId::Crush
+            | ClientId::Goose
+            | ClientId::RaycastAgents
+            // Only the selected live Ada database can certify replacement.
+            | ClientId::Ada
+            // Extra Zhanlu databases are pinned through scanner.zhanluDbPaths.
+            | ClientId::Zhanlu
     )
 }
 
@@ -2533,6 +2587,22 @@ fn kiro_global_storage_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf
 /// Kept as a separate helper so the unit tests can exercise the merge
 /// semantics without spinning up a full `scan_all_clients` run.
 pub(crate) fn merge_user_opencode_db_paths(discovered: &mut Vec<PathBuf>, extra_paths: &[PathBuf]) {
+    merge_user_channel_db_paths(discovered, extra_paths, is_opencode_db_filename);
+}
+
+/// Merge user-configured Zhanlu db paths from [`ScannerSettings`] into the
+/// auto-discovered list, in-place. Same rules as
+/// [`merge_user_opencode_db_paths`]: stale paths are skipped, sidecars are
+/// rejected, and duplicates are removed by canonicalized path.
+pub(crate) fn merge_user_zhanlu_db_paths(discovered: &mut Vec<PathBuf>, extra_paths: &[PathBuf]) {
+    merge_user_channel_db_paths(discovered, extra_paths, is_zhanlu_db_filename);
+}
+
+fn merge_user_channel_db_paths(
+    discovered: &mut Vec<PathBuf>,
+    extra_paths: &[PathBuf],
+    is_db_filename: fn(&str) -> bool,
+) {
     if extra_paths.is_empty() {
         return;
     }
@@ -2555,7 +2625,7 @@ pub(crate) fn merge_user_opencode_db_paths(discovered: &mut Vec<PathBuf>, extra_
         let Some(name) = raw.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !is_opencode_db_filename(name) {
+        if !is_db_filename(name) {
             // Reject sidecars (`.db-wal`, `.db-shm`) and anything that does
             // not match the upstream channel-db naming rule.
             continue;
@@ -2823,6 +2893,7 @@ fn scan_all_clients_with_env_strategy_inner(
         if matches!(
             client_id,
             ClientId::OpenCode
+                | ClientId::Zhanlu
                 | ClientId::Codex
                 | ClientId::Mcode
                 | ClientId::OpenClaw
@@ -2845,6 +2916,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::Mizar
                 | ClientId::Alma
                 | ClientId::RaycastAgents
+                | ClientId::Ada
         ) {
             continue;
         }
@@ -3183,6 +3255,23 @@ fn scan_all_clients_with_env_strategy_inner(
             ClientId::OpenCode,
             opencode_path,
         );
+    }
+
+    if enabled.contains(&ClientId::Zhanlu) {
+        // Zhanlu (湛卢): SQLite database(s) at ~/.local/share/zhanlu/zhanlu*.db.
+        // Zhanlu is an OpenCode fork, so it picks the same db filename per
+        // release channel: `zhanlu.db` on latest/beta/prod, `zhanlu-<name>.db`
+        // otherwise. Extra databases outside the data dir are pinned through
+        // `scanner.zhanluDbPaths`.
+        let zhanlu_data_dir = PathBuf::from(
+            ClientId::Zhanlu
+                .data()
+                .resolve_path_with_env_strategy(home_dir, use_env_roots),
+        );
+        result.zhanlu_dbs = discover_zhanlu_dbs(&zhanlu_data_dir);
+        merge_user_zhanlu_db_paths(&mut result.zhanlu_dbs, &scanner_settings.zhanlu_db_paths);
+        result.zhanlu_dbs.sort_unstable();
+        result.zhanlu_dbs.dedup();
     }
 
     // MiMo Code: SQLite database(s). The primary location is the XDG data dir
@@ -3596,6 +3685,24 @@ fn scan_all_clients_with_env_strategy_inner(
                     result.zed_db = Some(windows_path);
                 }
             }
+        }
+    }
+
+    if enabled.contains(&ClientId::Ada) {
+        // ADA_DB selects one file, which can have a different name.
+        let database = use_env_roots
+            .then(|| std::env::var_os("ADA_DB"))
+            .flatten()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                ClientId::Ada
+                    .data()
+                    .resolve_path_with_env_strategy(home_dir, use_env_roots)
+                    .into()
+            });
+        if database.is_file() {
+            result.get_mut(ClientId::Ada).push(database);
         }
     }
 
@@ -4111,6 +4218,33 @@ mod tests {
     use std::io::Write;
     use tempfile::TempDir;
 
+    #[test]
+    #[serial]
+    fn ada_prefers_explicit_database_and_respects_isolated_home() {
+        let mut env = EnvGuard::capture(&["ADA_DB", "XDG_DATA_HOME", "TOKENS_EXTRA_DIRS"]);
+        env.remove("TOKENS_EXTRA_DIRS");
+        let home = TempDir::new().unwrap();
+        let root = home.path();
+        let custom = root.join("custom.sqlite");
+        let xdg = root.join("xdg/ada/ada.db");
+        let default = root.join(".local/share/ada/ada.db");
+        for path in [&custom, &xdg, &default] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path).unwrap();
+        }
+        env.set("ADA_DB", &custom);
+        env.set("XDG_DATA_HOME", root.join("xdg"));
+        let scan = |use_env| {
+            scan_all_clients_with_env_strategy(root.to_str().unwrap(), &["ada".into()], use_env)
+                .get(ClientId::Ada)
+                .clone()
+        };
+        assert_eq!(scan(true), [custom]);
+        assert_eq!(scan(false), [default]);
+        env.remove("ADA_DB");
+        assert_eq!(scan(true), [xdg]);
+    }
+
     fn scan_without_extra_dirs(home_dir: &str, clients: &[String]) -> ScanResult {
         let mut extra = EnvGuard::capture(&["TOKENS_EXTRA_DIRS", "TOKENS_HEADLESS_DIR"]);
         extra.remove("TOKENS_EXTRA_DIRS");
@@ -4432,7 +4566,9 @@ mod tests {
         env.remove("TOKENS_EXTRA_DIRS");
         env.remove("TOKENS_HEADLESS_DIR");
 
-        let writer_threads = crate::paths::get_config_dir().join("amp-cache").join("threads");
+        let writer_threads = crate::paths::get_config_dir()
+            .join("amp-cache")
+            .join("threads");
         let isolated_threads = if cfg!(windows) {
             home.join("AppData").join("Roaming")
         } else {
@@ -5252,7 +5388,10 @@ mod tests {
         assert_eq!(found, expected);
 
         // Pointing straight at one task's session directory works too.
-        assert_eq!(scan_directory(live.to_str().unwrap(), "kwwk-session"), vec![session]);
+        assert_eq!(
+            scan_directory(live.to_str().unwrap(), "kwwk-session"),
+            vec![session]
+        );
     }
 
     #[test]
@@ -7911,8 +8050,13 @@ mod tests {
         let mut env = EnvGuard::capture(&["COPILOT_HOME"]);
         env.set("COPILOT_HOME", folder.to_str().unwrap());
         let home = TempDir::new().unwrap();
-        assert_eq!(discover_copilot_session_state_events(home.path().to_str().unwrap(), true), [journal]);
-        assert!(discover_copilot_session_state_events(home.path().to_str().unwrap(), false).is_empty());
+        assert_eq!(
+            discover_copilot_session_state_events(home.path().to_str().unwrap(), true),
+            [journal]
+        );
+        assert!(
+            discover_copilot_session_state_events(home.path().to_str().unwrap(), false).is_empty()
+        );
     }
 
     #[test]

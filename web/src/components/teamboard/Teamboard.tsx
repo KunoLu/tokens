@@ -291,9 +291,7 @@ export function TeamboardClient({ teams, board, currentUserId, period: periodPro
           </PopoverContent>
         </Popover>
 
-        {/* Period five-way, Sort by and search: the Leaderboard's controls,
-            kept identical on the Teamboard (FR-2). */}
-        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:overflow-visible sm:px-0 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 md:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Base UI's ToggleGroup is array-valued even in single-select mode. */}
           <ToggleGroup
             value={[period]}

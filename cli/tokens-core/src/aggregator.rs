@@ -216,6 +216,7 @@ pub fn generate_graph_result(
         time_metrics: None,
         unpriced_submission_usage: Vec::new(),
         incomplete_cost_dates: std::collections::BTreeSet::new(),
+        ada_scan_complete: false,
     }
 }
 
