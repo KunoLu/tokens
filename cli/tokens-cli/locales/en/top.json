@@ -19,6 +19,7 @@
   "top.amp.outputTooLarge": "`{command}` exceeded the {mib} MiB output limit.",
   "top.amp.runFailed": "Failed to run `{command}`",
   "top.amp.statusTitle": "Amp threads on ampcode.com",
+  "top.amp.dailyFailed": "  Amp: daily sync stopped; keeping cached usage: {error}",
   "top.amp.syncFailed": "  Amp sync failed: {error}",
   "top.amp.synced": "  Amp: discovered {threads} threads; successfully exported {exported}",
   "top.amp.threadsLabel": "Threads:",

@@ -3,22 +3,22 @@ use std::sync::LazyLock;
 
 static CURSOR_PRICING_ALIASES: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| {
-    let mut aliases = HashMap::new();
-    for tier in [
-        "cursor-grok-4.6-high",
-        "cursor-grok-4.6-high-fast",
-        "cursor-grok-4.6-low",
-        "cursor-grok-4.6-low-fast",
-        "cursor-grok-4.6-medium",
-        "cursor-grok-4.6-medium-fast",
-        "cursor-grok-4.6-xhigh",
-    ] {
-        aliases.insert(tier, "grok-4.6");
-    }
-    aliases.insert("grok-composer-2.5", "composer-2.5");
-    aliases.insert("grok-composer-2.5-fast", "composer-2.5-fast");
-    aliases
-});
+        let mut aliases = HashMap::new();
+        for tier in [
+            "cursor-grok-4.6-high",
+            "cursor-grok-4.6-high-fast",
+            "cursor-grok-4.6-low",
+            "cursor-grok-4.6-low-fast",
+            "cursor-grok-4.6-medium",
+            "cursor-grok-4.6-medium-fast",
+            "cursor-grok-4.6-xhigh",
+        ] {
+            aliases.insert(tier, "grok-4.6");
+        }
+        aliases.insert("grok-composer-2.5", "composer-2.5");
+        aliases.insert("grok-composer-2.5-fast", "composer-2.5-fast");
+        aliases
+    });
 
 static MODEL_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let mut m = HashMap::new();

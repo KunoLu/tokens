@@ -338,7 +338,9 @@ fn session_row_to_messages(db_path: &Path, row: CopilotDesktopSessionRow) -> Vec
         .min(residual_input);
     let residual = sdk_token_breakdown([
         residual_input,
-        row.total_output_tokens.saturating_sub(consumed_output).max(0),
+        row.total_output_tokens
+            .saturating_sub(consumed_output)
+            .max(0),
         residual_cache_read,
         0,
         row.total_reasoning_tokens

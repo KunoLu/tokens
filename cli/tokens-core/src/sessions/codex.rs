@@ -13,7 +13,7 @@ use super::utils::{
     extract_i64, extract_string, file_modified_timestamp_ms, is_zst_path, parse_timestamp_value,
     session_id_from_path,
 };
-use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
+use super::{magpie, normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::provider_identity::inferred_provider_from_model;
 use crate::speed::InferenceSpeed;
 use crate::TokenBreakdown;
@@ -22,7 +22,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Bound::{Excluded, Included};
 use std::path::Path;
 
 /// Agents-tab bucket for a regular interactive Codex thread. Codex stamps each
@@ -177,7 +179,18 @@ impl CodexTokenUsage {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub(crate) struct CodexTotals {
     input: i64,
     output: i64,
@@ -406,6 +419,9 @@ pub(crate) struct CodexParseState {
     /// turn across incremental re-parses.
     #[serde(default)]
     pub current_turn_id: Option<String>,
+    /// Legacy turns use the `task_started` clock instead of UUIDv7 ordering.
+    #[serde(default)]
+    pub(crate) current_turn_started_at: Option<i64>,
     /// True while `current_turn_id` came from a `task_started` that neither
     /// a `turn_context` nor any usage has followed yet. A `turn_context`
     /// without an id then keeps the announced one; once the turn has a
@@ -432,6 +448,16 @@ pub(crate) struct CodexParseState {
     /// A response immediately followed by `compacted`, awaiting its snapshot.
     #[serde(default)]
     pub(crate) pending_compaction: Option<PendingUsage>,
+    /// Do not let an inherited record consume a pending child response.
+    #[serde(default)]
+    pub(crate) pending_inherited_response: Option<PendingUsage>,
+    /// Replay evidence, not a decision about which ancestors exist this scan.
+    #[serde(default)]
+    pub inherited: Vec<InheritedUsage>,
+    #[serde(default)]
+    pub inherited_model: Option<String>,
+    #[serde(default)]
+    pub inherited_provider: Option<String>,
 }
 
 impl CodexParseState {
@@ -462,8 +488,9 @@ pub(crate) fn uuid_v7_timestamp_ms(id: &str) -> Option<i64> {
     if !is_uuid || bytes[14] != b'7' {
         return None;
     }
-    let hex: String = id.chars().filter(|c| *c != '-').take(12).collect();
-    i64::from_str_radix(&hex, 16).ok()
+    let high = i64::from_str_radix(&id[..8], 16).ok()?;
+    let low = i64::from_str_radix(&id[9..13], 16).ok()?;
+    Some((high << 16) | low)
 }
 
 /// The thread id a `codex exec --json` `thread.started` line announces.
@@ -491,15 +518,35 @@ fn headless_thread_started_id(line: &str) -> Option<String> {
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub(crate) struct PendingUsage {
     totals: CodexTotals,
-    response_key: String,
     compacted: bool,
     response_id: String,
     turn_id: Option<String>,
+    thread_id: Option<String>,
+}
+
+impl PendingUsage {
+    fn from_payload(payload: &mut CodexPayload) -> Option<Self> {
+        Some(Self {
+            totals: CodexTotals::from_usage(payload.usage.as_ref()?),
+            compacted: false,
+            response_id: payload.response_id.take()?,
+            turn_id: payload.turn_id.take(),
+            thread_id: payload.thread_id.take(),
+        })
+    }
+
+    fn bound_turn<'a>(
+        &'a self,
+        context_turn: Option<&'a str>,
+        count_turn: Option<&'a str>,
+    ) -> Result<Option<&'a str>, ()> {
+        bound_turn([context_turn, count_turn, self.turn_id.as_deref()])
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CodexTurnCoverage {
-    pub responses: super::magpie::Responses,
+    pub responses: magpie::Responses,
     /// Turn ids a usage message was emitted under.
     pub turn_ids: std::collections::HashSet<String>,
     /// Usage was emitted with no turn id in effect. Rollouts written before
@@ -664,11 +711,12 @@ fn parse_codex_reader<R: BufRead>(
         }
 
         let pending_turn_settings = std::mem::take(&mut state.pending_turn_settings);
+        let mut replayed_record = state.pending_inherited_response.take();
         let mut handled = false;
         buffer.clear();
         buffer.extend_from_slice(trimmed.as_bytes());
         if let Ok(entry) = simd_json::from_slice::<CodexEntry>(&mut buffer) {
-            if let Some(payload) = entry.payload {
+            if let Some(mut payload) = entry.payload {
                 let payload_model = extract_model(&payload);
                 let is_token_count = entry.entry_type == "event_msg"
                     && payload.payload_type.as_deref() == Some("token_count");
@@ -678,6 +726,11 @@ fn parse_codex_reader<R: BufRead>(
                     None
                 };
                 let event_model = payload_model.clone().or(info_model.clone());
+                let same_inherited_context = entry.entry_type == "turn_context"
+                    && payload.turn_id.is_some()
+                    && payload.turn_id == state.current_turn_id
+                    && event_model.is_some()
+                    && event_model == state.inherited_model;
                 let same_compaction_context = entry.entry_type == "turn_context"
                     && payload.turn_id.is_some()
                     && payload.turn_id == state.current_turn_id
@@ -697,12 +750,18 @@ fn parse_codex_reader<R: BufRead>(
                     && payload.payload_type.as_deref() == Some("task_started")
                 {
                     state.current_turn_id = payload.turn_id.clone();
+                    state.current_turn_started_at =
+                        state.current_turn_id.as_ref().and(payload.started_at);
                     state.turn_id_announced_by_task_started = state.current_turn_id.is_some();
                 } else if entry.entry_type == "turn_context" {
                     if payload.turn_id.is_some() {
+                        if state.current_turn_id != payload.turn_id {
+                            state.current_turn_started_at = None;
+                        }
                         state.current_turn_id = payload.turn_id.clone();
                     } else if !state.turn_id_announced_by_task_started {
                         state.current_turn_id = None;
+                        state.current_turn_started_at = None;
                     }
                     state.turn_id_announced_by_task_started = false;
                 }
@@ -747,43 +806,77 @@ fn parse_codex_reader<R: BufRead>(
                     payload.turn_id.as_deref(),
                     payload.started_at,
                 ) {
-                    if is_token_count {
-                        if let Some(info) = payload.info.as_ref() {
-                            remember_forked_child_inherited_baseline(&mut state, info);
+                    if entry.entry_type == "session_meta"
+                        && payload.id.is_some()
+                        && payload.id == state.forked_child_replay_session_id
+                    {
+                        state.inherited_provider = payload.model_provider.take();
+                    }
+                    if let Some(model) = event_model {
+                        state.inherited_model = Some(model);
+                    }
+                    if entry.entry_type == "token_usage_record" {
+                        state.pending_inherited_response = PendingUsage::from_payload(&mut payload);
+                    } else if entry.entry_type == "compacted" {
+                        if let Some(record) = &mut replayed_record {
+                            record.compacted = true;
                         }
+                        state.pending_inherited_response = replayed_record;
+                    } else if is_token_count {
+                        if let Some(info) = payload.info.as_ref() {
+                            remember_forked_child_inherited_baseline(
+                                &mut state,
+                                info,
+                                entry.timestamp.as_deref(),
+                                payload.turn_id.as_deref(),
+                                replayed_record,
+                            );
+                        }
+                    } else {
+                        state.pending_inherited_response = replayed_record.filter(|record| {
+                            record.compacted
+                                && (entry.entry_type == "world_state"
+                                    || same_inherited_context
+                                    || (payload.payload_type.as_deref()
+                                        == Some("thread_settings_applied")
+                                        && payload.thread_id.is_some()
+                                        && payload.thread_id.as_deref()
+                                            == record
+                                                .thread_id
+                                                .as_deref()
+                                                .or(state.session_forked_from_id.as_deref())))
+                        });
                     }
                     continue;
                 }
 
                 if entry.entry_type == "token_usage_record" {
+                    let recorded_owner = payload.thread_id.as_deref();
+                    if state.forked_child_inherited_baseline.is_some()
+                        && (recorded_owner.is_some()
+                            && recorded_owner == state.session_forked_from_id.as_deref()
+                            || recorded_owner.is_none()
+                                && turn_order_relative_to_thread(
+                                    payload.turn_id.as_deref(),
+                                    state.forked_child_session_id.as_deref(),
+                                )
+                                .is_some_and(|order| order.is_lt()))
+                    {
+                        state.pending_inherited_response = PendingUsage::from_payload(&mut payload);
+                        continue;
+                    }
                     let owner = state
                         .forked_child_session_id
                         .as_deref()
                         .or(state.session_id_from_meta.as_deref())
                         .or(filename_thread);
-                    let recorded_owner = payload.thread_id.as_deref();
                     state.pending_compaction = if owner
                         .zip(recorded_owner)
                         .is_some_and(|(owner, recorded)| owner != recorded)
                     {
                         None
                     } else {
-                        payload
-                            .usage
-                            .as_ref()
-                            .zip(payload.response_id.as_deref())
-                            .map(|(usage, response_id)| {
-                                let owner = owner.or(recorded_owner).unwrap_or_else(|| {
-                                    path_scope.get_or_init(|| rollout_path_scope(&uncompressed_path))
-                                });
-                                PendingUsage {
-                                    totals: CodexTotals::from_usage(usage),
-                                    response_key: rollout_response_key("codex", owner, response_id),
-                                    compacted: false,
-                                    response_id: response_id.to_owned(),
-                                    turn_id: payload.turn_id.clone(),
-                                }
-                            })
+                        PendingUsage::from_payload(&mut payload)
                     };
                 } else if entry.entry_type == "compacted" {
                     if let Some(record) = &mut state.pending_compaction {
@@ -973,13 +1066,12 @@ fn parse_codex_reader<R: BufRead>(
                     // Match compaction against the raw shapes: the producer can
                     // write {} for either snapshot, even before any baseline.
                     let last_usage = last_snapshot.map(CodexTotals::from_usage);
-                    let matches_compaction = state.pending_compaction.as_ref().is_some_and(
-                        |record| {
+                    let matches_compaction = replayed_record.is_none()
+                        && state.pending_compaction.as_ref().is_some_and(|record| {
                             record.compacted
                                 && raw_totals == Some(state.previous_totals.unwrap_or_default())
                                 && last_usage == Some(CodexTotals::default())
-                        },
-                    );
+                        });
                     if !matches_compaction
                         && total_usage.is_none()
                         && !last_snapshot.is_some_and(CodexTokenUsage::has_counters)
@@ -991,9 +1083,24 @@ fn parse_codex_reader<R: BufRead>(
                     // often with child-local timestamps. Keep the inherited
                     // baseline active until totals move beyond it.
                     if !matches_compaction {
-                        if forked_child_should_skip_inherited_snapshot(&state, total_snapshot, raw_totals) {
+                        if forked_child_should_skip_inherited_snapshot(
+                            &state,
+                            total_snapshot,
+                            raw_totals,
+                        ) {
                             // A late parent replay neither settles nor cancels
                             // the child's pending compaction.
+                            if let Some(model) = event_model {
+                                state.inherited_model = Some(model);
+                            }
+                            state.remember_inherited_usage(
+                                raw_totals,
+                                last_usage,
+                                entry.timestamp.as_deref(),
+                                payload.turn_id.as_deref(),
+                                replayed_record,
+                                true,
+                            );
                             continue;
                         }
                         state.forked_child_inherited_baseline = None;
@@ -1003,7 +1110,10 @@ fn parse_codex_reader<R: BufRead>(
                     let compaction = record.as_ref().filter(|_| matches_compaction);
 
                     let (tokens, next_totals) = if let Some(record) = compaction {
-                        (record.totals.into_tokens(), total_usage.or(state.previous_totals))
+                        (
+                            record.totals.into_tokens(),
+                            total_usage.or(state.previous_totals),
+                        )
                     } else {
                         match (total_usage, last_usage, state.previous_totals) {
                             // Both present with previous baseline (standard path)
@@ -1125,17 +1235,41 @@ fn parse_codex_reader<R: BufRead>(
                         state.pending_turn_start = false;
                     }
                     let identity = if let Some(record) = compaction {
-                        TokenCountIdentity::Exact(record.response_key.clone())
+                        let owner = state
+                            .forked_child_session_id
+                            .as_deref()
+                            .or(state.session_id_from_meta.as_deref())
+                            .or(filename_thread)
+                            .or(record.thread_id.as_deref())
+                            .unwrap_or_else(|| {
+                                path_scope.get_or_init(|| rollout_path_scope(&uncompressed_path))
+                            });
+                        TokenCountIdentity::Exact(rollout_response_key(
+                            "codex",
+                            owner,
+                            &record.response_id,
+                        ))
                     } else {
                         let meta_owner = state.session_id_from_meta.as_deref();
                         let owner = meta_owner.or(filename_thread).unwrap_or_else(|| {
                             path_scope.get_or_init(|| rollout_path_scope(&uncompressed_path))
                         });
                         if let Some(totals) = total_usage {
+                            // Distinct live fork turns can reach identical totals.
+                            // Keep parent scope for unordered legacy rollouts.
+                            let scope = state
+                                .session_forked_from_id
+                                .as_deref()
+                                .filter(|_| {
+                                    !turn_order_relative_to_thread(
+                                        state.current_turn_id.as_deref(),
+                                        state.forked_child_session_id.as_deref(),
+                                    )
+                                    .is_some_and(|order| order.is_ge())
+                                })
+                                .unwrap_or(owner);
                             TokenCountIdentity::Cumulative {
-                                scope: Cow::Borrowed(
-                                    state.session_forked_from_id.as_deref().unwrap_or(owner),
-                                ),
+                                scope: Cow::Borrowed(scope),
                                 totals,
                             }
                         } else if let Some(ended_at) = parsed_timestamp {
@@ -1183,27 +1317,26 @@ fn parse_codex_reader<R: BufRead>(
                                     !record.compacted && last_usage == Some(record.totals)
                                 })
                             })
-                            .map(|record| {
-                                let mut turns = [
-                                    state.current_turn_id.as_deref(),
-                                    payload.turn_id.as_deref(),
-                                    record.turn_id.as_deref(),
-                                ]
-                                .into_iter()
-                                .flatten()
-                                .filter(|turn| !turn.is_empty());
-                                let turn_conflict =
-                                    turns.next().is_some_and(|first| turns.any(|turn| turn != first));
-                                // A second rollout copy must not revive an ID
-                                // that an accepted copy linked to the wrong turn.
-                                ResponseClaim { id: record.response_id.clone(), turn_conflict }
+                            .map(|record| ResponseClaim {
+                                id: record.response_id.clone(),
+                                // A second copy must not revive a wrong-turn ID.
+                                turn_conflict: record
+                                    .bound_turn(
+                                        state.current_turn_id.as_deref(),
+                                        payload.turn_id.as_deref(),
+                                    )
+                                    .is_err(),
                             })
                     } else {
                         None
                     };
                     if model.is_some() {
                         message.dedup_key = Some(identity.into_key(&message));
-                        record_response(&mut state.turn_coverage.responses, &message, response_claim);
+                        record_response(
+                            &mut state.turn_coverage.responses,
+                            &message,
+                            response_claim,
+                        );
                         messages.push(message);
                         if parsed_timestamp.is_none() {
                             fallback_timestamp_indices.push(messages.len() - 1);
@@ -1436,9 +1569,20 @@ impl CodexParseState {
     }
 }
 
+fn turn_order_relative_to_thread(
+    turn_id: Option<&str>,
+    thread_id: Option<&str>,
+) -> Option<std::cmp::Ordering> {
+    let turn = uuid_v7_timestamp_ms(turn_id?)?;
+    let thread = uuid_v7_timestamp_ms(thread_id?)?;
+    Some(turn.cmp(&thread))
+}
+
 fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option<&str>) -> bool {
     if state.forked_child_replay_session_id.is_none() {
-        return true;
+        // An ordered turn can prove replay even without copied session_meta.
+        return !turn_order_relative_to_thread(turn_id, state.forked_child_session_id.as_deref())
+            .is_some_and(|order| order.is_lt());
     }
 
     let Some(child_session_id) = state.forked_child_session_id.as_deref() else {
@@ -1638,6 +1782,16 @@ impl TokenCountIdentity<'_> {
     }
 }
 
+fn bound_turn<'a>(turns: impl IntoIterator<Item = Option<&'a str>>) -> Result<Option<&'a str>, ()> {
+    let mut turns = turns.into_iter().flatten().filter(|turn| !turn.is_empty());
+    let first = turns.next();
+    if first.is_some_and(|first| turns.any(|turn| turn != first)) {
+        return Err(());
+    }
+    Ok(first)
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
 struct ResponseClaim {
     id: String,
     turn_conflict: bool,
@@ -1652,7 +1806,7 @@ struct PendingModelMessage {
 }
 
 fn record_response(
-    responses: &mut super::magpie::Responses,
+    responses: &mut magpie::Responses,
     message: &UnifiedMessage,
     response_claim: Option<ResponseClaim>,
 ) {
@@ -1666,7 +1820,7 @@ fn flush_pending_model_messages(
     messages: &mut Vec<UnifiedMessage>,
     fallback_timestamp_indices: &mut Vec<usize>,
     model: &str,
-    responses: &mut super::magpie::Responses,
+    responses: &mut magpie::Responses,
 ) {
     let inferred_provider = OnceCell::new();
     for PendingModelMessage {
@@ -1712,7 +1866,7 @@ fn flush_pending_model_messages_as_unknown(
         messages,
         fallback_timestamp_indices,
         "unknown",
-        &mut super::magpie::Responses::default(),
+        &mut magpie::Responses::default(),
     );
 }
 
@@ -1798,7 +1952,14 @@ fn parse_codex_archive(
         inner: decoder.take(MAX_CODEX_ARCHIVE_BYTES + 1),
         failed: false,
     });
-    let parsed = parse_codex_reader(&mut reader, path, fallback_timestamp, 0, state, history_turn);
+    let parsed = parse_codex_reader(
+        &mut reader,
+        path,
+        fallback_timestamp,
+        0,
+        state,
+        history_turn,
+    );
     if reader.get_ref().failed {
         tracing::warn!(path = %path.display(), "Skipping corrupt or truncated Codex archive");
         return unusable(initial_state);
@@ -1814,19 +1975,449 @@ fn reported_total_tokens(usage: &CodexTokenUsage) -> Option<i64> {
     usage.total_tokens.filter(|total| *total >= 0)
 }
 
-fn remember_forked_child_inherited_baseline(state: &mut CodexParseState, info: &CodexInfo) {
-    let Some(total_usage) = info
-        .total_token_usage
-        .as_ref()
-        .filter(|usage| usage.has_counters())
-    else {
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InheritedUsage {
+    total: CodexTotals,
+    last: CodexTotals,
+    timestamp: i64,
+    ancestor: Option<String>,
+    model: Option<String>,
+    follows_previous: bool,
+    late_replay: bool,
+    epoch: u32,
+    compacted: bool,
+    turn_id: Option<String>,
+    response_claim: Option<ResponseClaim>,
+}
+
+impl InheritedUsage {
+    fn group(&self) -> (Option<&str>, CodexTotals, CodexTotals) {
+        match self.response_claim.as_ref().filter(|_| self.compacted) {
+            Some(claim) => (
+                Some(&claim.id),
+                CodexTotals::default(),
+                CodexTotals::default(),
+            ),
+            None => (None, self.total, self.last),
+        }
+    }
+
+    fn coverage_epoch(&self) -> u32 {
+        if self.compacted {
+            0
+        } else {
+            self.epoch
+        }
+    }
+
+    fn preference(&self) -> (bool, bool, bool) {
+        let matched_response = self
+            .response_claim
+            .as_ref()
+            .is_some_and(|claim| !claim.turn_conflict && !claim.id.trim().is_empty());
+        (
+            !self.follows_previous && !matched_response,
+            self.turn_id.is_none(),
+            self.model.is_none(),
+        )
+    }
+}
+
+impl CodexParseState {
+    fn remember_inherited_usage(
+        &mut self,
+        total: Option<CodexTotals>,
+        last: Option<CodexTotals>,
+        timestamp: Option<&str>,
+        count_turn: Option<&str>,
+        record: Option<PendingUsage>,
+        late_replay: bool,
+    ) {
+        let (Some(total), Some(snapshot_last)) = (total, last) else {
+            return;
+        };
+        // A child's mtime cannot date a replayed increment.
+        let Some(timestamp) = parse_codex_entry_timestamp(timestamp) else {
+            return;
+        };
+        let context_turn = self.current_turn_id.as_deref().filter(|turn| {
+            !late_replay && !self.forked_child_task_started_turn_ids.contains(*turn)
+        });
+        let count_turn_id = bound_turn([context_turn, count_turn]).ok().flatten();
+        // Copied metadata can still be active in an intermediate parent's
+        // own turns. Only use the older owner for turns predating that parent.
+        let parent = self.session_forked_from_id.as_deref();
+        let ancestor = self.forked_child_replay_session_id.as_deref().filter(|id| {
+            Some(*id) != parent
+                && turn_order_relative_to_thread(count_turn_id, parent)
+                    .or_else(|| {
+                        // For UUIDv4 turns use the same seconds precision as the replay gate.
+                        let started = self
+                            .current_turn_started_at
+                            .filter(|_| count_turn_id.is_some() && count_turn_id == context_turn)?;
+                        Some(started.cmp(&(uuid_v7_timestamp_ms(parent?)? / 1000)))
+                    })
+                    .is_some_and(|order| order.is_lt())
+        });
+        let owner = ancestor.or(parent);
+        let record = record.filter(|record| {
+            record
+                .thread_id
+                .as_deref()
+                .is_none_or(|id| Some(id) == owner)
+        });
+        let compacted = record.as_ref().filter(|record| {
+            record.compacted
+                && !record.response_id.trim().is_empty()
+                && snapshot_last == CodexTotals::default()
+                && total == self.forked_child_inherited_baseline.unwrap_or_default()
+        });
+        let last = compacted.map_or(snapshot_last, |record| record.totals);
+        let is_compaction = compacted.is_some();
+        if (last.input == 0 && last.output == 0) || (!is_compaction && !last.is_within(total)) {
+            return;
+        }
+        let record =
+            record.filter(|record| is_compaction || (!record.compacted && record.totals == last));
+        let response_turn = record
+            .as_ref()
+            .map(|record| record.bound_turn(context_turn, count_turn));
+        let is_child_turn = |turn| {
+            late_replay
+                && (Some(turn) == self.current_turn_id.as_deref()
+                    || turn_order_relative_to_thread(
+                        Some(turn),
+                        self.forked_child_session_id.as_deref(),
+                    )
+                    .is_some_and(|order| order.is_ge()))
+        };
+        let turn_id = count_turn_id
+            .or_else(|| response_turn.and_then(Result::ok).flatten())
+            .filter(|turn| !is_child_turn(turn))
+            .map(str::to_owned);
+        let turn_conflict = response_turn
+            .is_some_and(|turn| turn.is_err() || turn.ok().flatten().is_some_and(is_child_turn));
+        let response_claim = record.map(|record| ResponseClaim {
+            id: record.response_id,
+            turn_conflict,
+        });
+        let previous = self
+            .inherited
+            .last()
+            .filter(|previous| previous.ancestor.as_deref().or(parent) == owner);
+        let model = self
+            .inherited_model
+            .as_ref()
+            .or(self.current_model.as_ref());
+        // A late snapshot repeating the prefix of an earlier summary is
+        // still part of that range. Within the actual replay, apply the
+        // normal Codex reset heuristic to a previous modeled observation.
+        let reset = previous.is_some_and(|previous| {
+            !is_compaction
+                && previous.late_replay == late_replay
+                && previous.model.is_some()
+                && total.delta_from(previous.total).is_none()
+                && !total.looks_like_stale_regression(previous.total, last)
+        });
+        self.inherited.push(InheritedUsage {
+            total,
+            last,
+            timestamp,
+            ancestor: ancestor.map(str::to_owned),
+            model: model.cloned(),
+            follows_previous: previous
+                .is_some_and(|prev| total.delta_from(prev.total) == Some(last)),
+            late_replay,
+            epoch: previous.map_or(0, |prev| prev.epoch.saturating_add(u32::from(reset))),
+            compacted: is_compaction,
+            turn_id,
+            response_claim,
+        });
+    }
+}
+
+/// An increment covers `(total - last, total]` in each cumulative counter.
+#[derive(Default)]
+struct InheritedCoverage {
+    input: BTreeMap<i64, i64>,
+    output: BTreeMap<i64, i64>,
+    cached: BTreeMap<i64, i64>,
+    cache_write: BTreeMap<i64, i64>,
+    reasoning: BTreeMap<i64, i64>,
+}
+
+impl InheritedCoverage {
+    fn add(&mut self, total: CodexTotals, last: CodexTotals) -> CodexTotals {
+        CodexTotals {
+            input: cover(&mut self.input, total.input, last.input),
+            output: cover(&mut self.output, total.output, last.output),
+            cached: cover(&mut self.cached, total.cached, last.cached),
+            cache_write: cover(&mut self.cache_write, total.cache_write, last.cache_write),
+            reasoning: cover(&mut self.reasoning, total.reasoning, last.reasoning),
+        }
+    }
+}
+
+/// Add an interval to the disjoint union, returning only its uncovered length.
+fn cover(ranges: &mut BTreeMap<i64, i64>, mut end: i64, last: i64) -> i64 {
+    if last == 0 {
+        return 0;
+    }
+    let mut start = end - last;
+    let mut uncovered = last;
+    if let Some((&left, &right)) = ranges.range(..=start).next_back() {
+        if right >= end {
+            return 0;
+        }
+        if right >= start {
+            uncovered -= right - start;
+            start = left;
+        }
+    }
+    while let Some((&left, &right)) = ranges.range((Excluded(start), Included(end))).next() {
+        uncovered -= right.min(end) - left;
+        end = end.max(right);
+        ranges.remove(&left);
+    }
+    ranges.insert(start, end);
+    uncovered
+}
+
+struct ReplayCopy<'a> {
+    owner: &'a str,
+    row: &'a InheritedUsage,
+    state: &'a CodexParseState,
+    path: &'a Path,
+    epoch: i64,
+}
+
+/// Siblings may start replaying after a reset, so their local reset numbers
+/// need not match. Only a shared, unambiguous response with identical
+/// counters can align their ranges.
+fn align_replay_epochs(copies: &mut [ReplayCopy<'_>]) {
+    if !copies.iter().any(|copy| copy.epoch != 0) {
+        return;
+    }
+
+    // An edge stores how far the source's local epoch zero is from its
+    // parent's. Moving that origin preserves every later reset in the source.
+    fn root(links: &mut [(usize, i64)], index: usize) -> (usize, i64) {
+        let mut root = index;
+        let mut offset = 0;
+        while links[root].0 != root {
+            let (next, delta) = links[root];
+            root = next;
+            offset += delta;
+        }
+        links[index] = (root, offset);
+        (root, offset)
+    }
+
+    let mut by_source = HashMap::new();
+    let mut by_response = BTreeMap::new();
+    let mut links = Vec::new();
+    for copy in copies.iter() {
+        let Some(claim) = copy.row.response_claim.as_ref().filter(|claim| {
+            !copy.row.compacted && !claim.turn_conflict && !claim.id.trim().is_empty()
+        }) else {
+            continue;
+        };
+        let index = *by_source.entry((copy.owner, copy.path)).or_insert_with(|| {
+            let index = links.len();
+            links.push((index, 0));
+            index
+        });
+        let (peer, peer_epoch) = *by_response
+            .entry((copy.owner, claim.id.as_str(), copy.row.total, copy.row.last))
+            .or_insert((index, copy.epoch));
+        let (left, left_offset) = root(&mut links, index);
+        let (right, right_offset) = root(&mut links, peer);
+        if left != right {
+            links[left] = (right, right_offset + peer_epoch - left_offset - copy.epoch);
+        }
+    }
+    let mut origins = vec![0; links.len()];
+    for index in 0..links.len() {
+        let (group, offset) = root(&mut links, index);
+        origins[group] = origins[group].min(offset);
+    }
+    for copy in copies.iter_mut().filter(|copy| !copy.row.compacted) {
+        if let Some(&index) = by_source.get(&(copy.owner, copy.path)) {
+            let (group, offset) = links[index];
+            copy.epoch += offset - origins[group];
+        }
+    }
+}
+
+/// Only the first surviving generation below a missing rollout supplies its
+/// history. Reconcile before date filtering so a restored original wins on
+/// its own dates.
+pub(crate) fn recover_orphan_usage<'a>(
+    sources: impl Iterator<Item = (&'a Path, &'a CodexParseState)> + Clone,
+    represented_elsewhere: impl Iterator<Item = &'a str>,
+) -> (Vec<(UnifiedMessage, Option<String>)>, magpie::Responses) {
+    let present: std::collections::HashSet<_> = sources
+        .clone()
+        .filter_map(|(path, state)| {
+            state
+                .session_id_from_meta
+                .as_deref()
+                .map(Cow::Borrowed)
+                .or_else(|| {
+                    state
+                        .headless_thread_id
+                        .is_none()
+                        .then(|| thread_id_from_rollout_path(path).map(Cow::Owned))
+                        .flatten()
+                })
+        })
+        .chain(represented_elsewhere.map(Cow::Borrowed))
+        .collect();
+    let mut copies = Vec::new();
+    for (path, state) in sources {
+        let Some(parent) = state.session_forked_from_id.as_deref() else {
+            continue;
+        };
+        if present.contains(parent) || state.session_owned_by_openclaw {
+            continue;
+        }
+        for row in &state.inherited {
+            let owner = row.ancestor.as_deref().unwrap_or(parent);
+            if !present.contains(owner) {
+                copies.push(ReplayCopy {
+                    owner,
+                    row,
+                    state,
+                    path,
+                    epoch: i64::from(row.coverage_epoch()),
+                });
+            }
+        }
+    }
+    align_replay_epochs(&mut copies);
+    copies.sort_unstable_by_key(|copy| {
+        (
+            copy.owner,
+            copy.epoch,
+            copy.row.group(),
+            copy.row.preference(),
+            copy.row.timestamp,
+            copy.state.session_id_from_meta.as_deref(),
+            copy.path,
+        )
+    });
+
+    let mut recovered = Vec::new();
+    let mut responses = magpie::Responses::default();
+    for thread in
+        copies.chunk_by(|left, right| left.owner == right.owner && left.epoch == right.epoch)
+    {
+        let mut counts: Vec<_> = thread
+            .chunk_by(|left, right| left.row.group() == right.row.group())
+            .collect();
+        // Account for evidenced increments first. Even a summary ending at
+        // exactly the same total can fill uncovered counters.
+        counts.sort_unstable_by_key(|copies| (copies[0].row.preference(), copies[0].row.group()));
+        let mut covered = InheritedCoverage::default();
+        for copies in counts {
+            let ReplayCopy {
+                owner,
+                row,
+                state,
+                epoch,
+                ..
+            } = copies[0];
+            let last = if row.compacted {
+                row.last
+            } else {
+                covered.add(row.total, row.last)
+            };
+            let tokens = last.into_tokens();
+            if tokens.total() == 0 {
+                continue;
+            }
+            let model = row.model.as_deref().unwrap_or("unknown");
+            let provider = state
+                .inherited_provider
+                .as_deref()
+                .or_else(|| inferred_provider_from_model(model))
+                .unwrap_or("openai");
+            let mut message = UnifiedMessage::new_with_agent(
+                "codex",
+                model,
+                provider,
+                owner,
+                row.timestamp,
+                tokens,
+                0.0,
+                None,
+            );
+            let key = match row.group().0 {
+                Some(response) => rollout_response_key("codex", owner, response),
+                None => {
+                    let cumulative = TokenCountIdentity::Cumulative {
+                        scope: Cow::Borrowed(owner),
+                        totals: row.total,
+                    }
+                    .into_key(&message);
+                    format!("{cumulative}:replay:{epoch}:{:?}", row.last)
+                }
+            };
+            let turn = bound_turn(
+                copies
+                    .iter()
+                    .filter(|copy| copy.row.last == row.last)
+                    .map(|copy| copy.row.turn_id.as_deref()),
+            );
+            for copy in copies {
+                if let Some(claim) = &copy.row.response_claim {
+                    responses.record(
+                        key.clone(),
+                        claim.id.clone(),
+                        claim.turn_conflict
+                            || last != row.last
+                            || copy.row.last != row.last
+                            || turn.is_err(),
+                    );
+                }
+            }
+            message.dedup_key = Some(key);
+            let turn = turn
+                .ok()
+                .flatten()
+                .filter(|_| last == row.last)
+                .map(str::to_owned);
+            recovered.push((message, turn));
+        }
+    }
+    (recovered, responses)
+}
+
+fn remember_forked_child_inherited_baseline(
+    state: &mut CodexParseState,
+    info: &CodexInfo,
+    timestamp: Option<&str>,
+    count_turn: Option<&str>,
+    record: Option<PendingUsage>,
+) {
+    let Some(total_usage) = info.total_token_usage.as_ref() else {
         return;
     };
 
     let totals = CodexTotals::from_usage(total_usage);
-    state.previous_totals = Some(totals);
-    state.forked_child_inherited_baseline = Some(totals);
-    state.forked_child_inherited_reported_total = reported_total_tokens(total_usage);
+    state.remember_inherited_usage(
+        Some(totals),
+        info.last_token_usage.as_ref().map(CodexTotals::from_usage),
+        timestamp,
+        count_turn,
+        record,
+        false,
+    );
+    if total_usage.has_counters() {
+        state.previous_totals = Some(totals);
+        state.forked_child_inherited_baseline = Some(totals);
+        state.forked_child_inherited_reported_total = reported_total_tokens(total_usage);
+    }
 }
 
 fn forked_child_should_skip_inherited_snapshot(
@@ -1956,7 +2547,7 @@ fn parse_codex_headless_line(
         .unwrap_or_else(|| "unknown".to_string());
     let timestamp = usage.timestamp_ms.unwrap_or(fallback_timestamp);
 
-    if usage.input == 0 && usage.output == 0 && usage.cached == 0 && usage.cache_write == 0 {
+    if usage.input <= 0 && usage.output <= 0 && usage.cached <= 0 && usage.cache_write <= 0 {
         return None;
     }
 
@@ -2169,6 +2760,34 @@ mod tests {
         );
         assert_eq!(messages.len(), 3);
         assert_ne!(messages[0].dedup_key, messages[1].dedup_key);
+    }
+
+    #[test]
+    fn orphan_recovers_compaction_once_after_appending_to_cached_replay() {
+        let child = r#"{"type":"session_meta","payload":{"id":"019e5c03-1e99-7000-8000-000000000001","forked_from_id":"session"}}"#;
+        let fixture = CODEX_COMPACTION_FIXTURE.replace(
+            r#""turn_id":"turn-2","response_id":"resp-2""#,
+            r#""response_id":"resp-2""#,
+        );
+        let (prefix, suffix) = fixture.split_once("{\"type\":\"compacted\"").unwrap();
+        let file = create_test_file(&format!("{child}\n{prefix}"));
+        let initial = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let state = bincode::deserialize(&bincode::serialize(&initial.state).unwrap()).unwrap();
+        let mut writable = file.reopen().unwrap();
+        writable.seek(SeekFrom::End(0)).unwrap();
+        write!(writable, "{{\"type\":\"compacted\"{suffix}").unwrap();
+        let appended = parse_codex_file_incremental(file.path(), initial.consumed_offset, state);
+        let full = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let recover = |state| {
+            recover_orphan_usage(std::iter::once((file.path(), state)), std::iter::empty()).0
+        };
+        let messages = recover(&appended.state);
+        assert_eq!(messages, recover(&full.state));
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages.iter().map(|(m, _)| m.tokens.total()).sum::<i64>(),
+            705
+        );
     }
 
     #[test]
@@ -2932,7 +3551,10 @@ mod tests {
     #[test]
     fn anonymous_rollout_scope_uses_windows_path_identity() {
         let scope = |p: &str| rollout_path_scope(Path::new(p));
-        assert_eq!(scope(r"C:\home/.codex/sessions\a.jsonl"), scope(r"C:\home\.codex\sessions\a.jsonl"));
+        assert_eq!(
+            scope(r"C:\home/.codex/sessions\a.jsonl"),
+            scope(r"C:\home\.codex\sessions\a.jsonl")
+        );
         assert_ne!(scope(r"C:\a\session.jsonl"), scope(r"C:\b\session.jsonl"));
         assert_ne!(scope(r"\\?\C:\a/b.jsonl"), scope(r"\\?\C:\a\b.jsonl"));
     }
@@ -2994,6 +3616,53 @@ mod tests {
         assert_eq!(messages[1].tokens.output, 2);
         assert_eq!(messages[1].tokens.cache_read, 2);
         assert_eq!(messages[1].tokens.reasoning, 1);
+    }
+
+    #[test]
+    fn orphan_keeps_distinct_counter_epochs_without_recounting_partial_siblings() {
+        let prefix = concat!(
+            r#"{"type":"session_meta","payload":{"id":"019e5c03-1e99-7000-8000-000000000001","forked_from_id":"parent"}}"#,
+            "\n",
+            r#"{"type":"session_meta","payload":{"id":"parent"}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"model":"gpt-5.2","turn_id":"019e5b00-0001-7000-8000-000000000001"}}"#,
+            "\n",
+        );
+        let before_reset = r#"{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30},"last_token_usage":{"input_tokens":60,"cached_input_tokens":10,"output_tokens":18}}}}"#;
+        let after_reset = concat!(
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent","response_id":"after-reset","usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":3}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":3},"last_token_usage":{"input_tokens":10,"cached_input_tokens":2,"output_tokens":3}}}}"#,
+            "\n",
+        );
+        let file = create_test_file(&format!("{prefix}{before_reset}\n{after_reset}"));
+        let parsed = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let (rows, _) = recover_orphan_usage(
+            std::iter::once((file.path(), &parsed.state)),
+            std::iter::empty(),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().map(|(m, _)| m.tokens.total()).sum::<i64>(), 91);
+
+        let next_reset = concat!(
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent","response_id":"another-reset","usage":{"input_tokens":1}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1},"last_token_usage":{"input_tokens":1}}}}"#,
+            "\n",
+        );
+        let partial = create_test_file(&format!("{prefix}{after_reset}{next_reset}"));
+        let partial_state =
+            parse_codex_file_incremental(partial.path(), 0, CodexParseState::default()).state;
+        let (rows, _) = recover_orphan_usage(
+            [
+                (file.path(), &parsed.state),
+                (partial.path(), &partial_state),
+            ]
+            .into_iter(),
+            std::iter::empty(),
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().map(|(m, _)| m.tokens.total()).sum::<i64>(), 92);
     }
 
     #[test]
@@ -3481,7 +4150,7 @@ mod tests {
 
     #[test]
     fn test_forked_child_detects_thread_spawn_source_without_top_level_fork_id() {
-        let file = create_test_file(concat!(
+        let prefix = concat!(
             r#"{"timestamp":"2026-05-05T21:51:57.991Z","type":"session_meta","payload":{"id":"child-session","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-session","depth":1}}},"model_provider":"openai","agent_nickname":"worker","cwd":"/repo-child"}}"#,
             "\n",
             r#"{"timestamp":"2026-05-05T21:51:57.994Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"output_tokens":30,"total_tokens":330},"last_token_usage":{"input_tokens":300,"output_tokens":30,"total_tokens":330}}}}"#,
@@ -3490,16 +4159,153 @@ mod tests {
             "\n",
             r#"{"timestamp":"2026-05-05T21:51:58.948Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"output_tokens":5,"total_tokens":55},"last_token_usage":{"input_tokens":50,"output_tokens":5,"total_tokens":55}}}}"#,
             "\n",
-            r#"{"timestamp":"2026-05-05T21:51:59.253Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":310,"output_tokens":32,"total_tokens":342},"last_token_usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}}"#,
-            "\n"
-        ));
-
-        let messages = parse_codex_file(file.path());
+        );
+        let own = r#"{"timestamp":"2026-05-05T21:51:59.253Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":310,"output_tokens":32,"total_tokens":342},"last_token_usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}}"#;
+        let file = create_test_file(&format!("{prefix}{own}\n"));
+        let parsed = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let (history, _) = recover_orphan_usage(
+            std::iter::once((file.path(), &parsed.state)),
+            std::iter::empty(),
+        );
+        let messages = parsed.messages;
 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].model_id, "gpt-5.5");
         assert_eq!(messages[0].tokens.input, 10);
         assert_eq!(messages[0].tokens.output, 2);
+        assert_eq!(
+            history.iter().map(|(row, _)| row.tokens.input).sum::<i64>() + messages[0].tokens.input,
+            310,
+        );
+
+        let file = create_test_file(prefix);
+        let initial = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let state = bincode::deserialize(&bincode::serialize(&initial.state).unwrap()).unwrap();
+        let mut writable = file.reopen().unwrap();
+        writable.seek(SeekFrom::End(0)).unwrap();
+        let replay = r#"{"timestamp":"2026-05-05T21:51:58.949Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"output_tokens":30,"total_tokens":330},"last_token_usage":{"input_tokens":250,"output_tokens":25,"total_tokens":275}}}}"#;
+        writeln!(writable, "{replay}\n{own}").unwrap();
+
+        let appended = parse_codex_file_incremental(file.path(), initial.consumed_offset, state);
+        let full = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let (after_append, _) = recover_orphan_usage(
+            std::iter::once((file.path(), &appended.state)),
+            std::iter::empty(),
+        );
+        let (after_reparse, _) = recover_orphan_usage(
+            std::iter::once((file.path(), &full.state)),
+            std::iter::empty(),
+        );
+        assert_eq!(after_append, after_reparse);
+        assert_eq!(after_append.len(), 2);
+        assert_eq!(
+            after_append
+                .iter()
+                .map(|(m, _)| m.tokens.input)
+                .sum::<i64>(),
+            300
+        );
+        assert_eq!(appended.messages, full.messages);
+        let (row, _) = after_append
+            .iter()
+            .find(|(row, _)| row.tokens.input == 250)
+            .unwrap();
+        assert_eq!(row.model_id, "gpt-5.5");
+        assert_eq!(
+            row.timestamp,
+            parse_codex_entry_timestamp(Some("2026-05-05T21:51:58.949Z")).unwrap(),
+        );
+    }
+
+    #[test]
+    fn orphan_fills_missing_prefix_even_when_summary_and_call_share_the_same_total() {
+        let file = create_test_file(concat!(
+            r#"{"type":"session_meta","payload":{"id":"019e5c03-1e99-7000-8000-000000000001","forked_from_id":"parent"}}"#,
+            "\n",
+            r#"{"type":"session_meta","payload":{"id":"parent"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-05-05T21:51:58Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300},"last_token_usage":{"input_tokens":300}}}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"model":"group/test"}}"#,
+            "\n",
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent","response_id":"only-call","usage":{"input_tokens":250}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-05-05T21:51:59Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300},"last_token_usage":{"input_tokens":250}}}}"#,
+            "\n",
+        ));
+        let parsed = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        let (rows, routes) = recover_orphan_usage(
+            std::iter::once((file.path(), &parsed.state)),
+            std::iter::empty(),
+        );
+        assert_eq!(rows.len(), 2);
+        let mut messages: Vec<_> = rows.into_iter().map(|(m, _)| m).collect();
+        assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 300);
+        let home = tempfile::tempdir().unwrap();
+        let ledger_dir = home.path().join(".config/magpie");
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+        std::fs::write(
+            ledger_dir.join("usage.jsonl"),
+            r#"{"agent":"codex","response_id":"only-call","req":"group/test","provider":"openai","served":"gpt-5","status":200}"#,
+        )
+        .unwrap();
+        routes.resolve(&mut messages, home.path().to_str().unwrap(), false, None);
+        assert!(messages
+            .iter()
+            .any(|m| m.model_id == "gpt-5" && m.tokens.input == 250));
+        assert!(messages
+            .iter()
+            .any(|m| m.route.is_none() && m.tokens.input == 50));
+    }
+
+    #[test]
+    fn test_orphan_route_join_keeps_conflicting_replay_claims() {
+        let prefix = concat!(
+            r#"{"type":"session_meta","payload":{"id":"019e5c03-1e99-7000-8000-000000000001","forked_from_id":"019e5b00-0000-7000-8000-000000000001"}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"turn_id":"019e5b00-0001-7000-8000-000000000001","model":"group/test"}}"#,
+            "\n",
+        );
+        let record = r#"{"type":"token_usage_record","payload":{"thread_id":"019e5b00-0000-7000-8000-000000000001","turn_id":"019e5b00-0001-7000-8000-000000000001","response_id":"accepted","usage":{"input_tokens":30,"output_tokens":3}}}"#;
+        let count = r#"{"timestamp":"2026-05-05T21:51:58Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3},"total_token_usage":{"input_tokens":30,"output_tokens":3}}}}"#;
+        let parse_copy = |record: &str| {
+            let file = create_test_file(&format!("{prefix}{record}\n{count}\n"));
+            let parsed = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+            (file, parsed.state)
+        };
+        let (original, state) = parse_copy(record);
+        let home = tempfile::tempdir().unwrap();
+        let ledger_dir = home.path().join(".config/magpie");
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+        std::fs::write(
+            ledger_dir.join("usage.jsonl"),
+            r#"{"agent":"codex","response_id":"accepted","req":"group/test","provider":"openai","served":"gpt-5","status":200}"#,
+        )
+        .unwrap();
+
+        for (copy_record, served) in [
+            (record.to_string(), "gpt-5"),
+            (record.replace("accepted", "competing"), "group/test"),
+            (
+                record.replace("019e5b00-0001-7000-8000-000000000001", "wrong-turn"),
+                "group/test",
+            ),
+        ] {
+            let (copy, copy_state) = parse_copy(&copy_record);
+            let (rows, routes) = recover_orphan_usage(
+                [(original.path(), &state), (copy.path(), &copy_state)].into_iter(),
+                std::iter::empty(),
+            );
+            assert_eq!(rows.len(), 1);
+            let (row, turn) = rows.into_iter().next().unwrap();
+            assert_eq!(
+                turn.as_deref(),
+                Some("019e5b00-0001-7000-8000-000000000001"),
+            );
+            let mut messages = [row];
+            routes.resolve(&mut messages, home.path().to_str().unwrap(), false, None);
+            assert_eq!(messages[0].model_id, served);
+        }
     }
 
     #[test]
@@ -3754,11 +4560,40 @@ mod tests {
             "\n"
         ));
 
-        let child_messages = parse_codex_file(child.path());
+        let parsed = parse_codex_file_incremental(child.path(), 0, CodexParseState::default());
 
-        assert_eq!(child_messages.len(), 1);
-        assert_eq!(child_messages[0].tokens.input, 20);
-        assert_eq!(child_messages[0].tokens.output, 2);
+        assert_eq!(parsed.messages.len(), 1);
+        assert_eq!(parsed.messages[0].tokens.input, 20);
+        assert_eq!(parsed.messages[0].tokens.output, 2);
+
+        let (recovered, _) = recover_orphan_usage(
+            std::iter::once((child.path(), &parsed.state)),
+            std::iter::empty(),
+        );
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(
+            recovered[0].0.session_id,
+            "019e5b00-0000-7000-8000-000000000001"
+        );
+        assert_eq!(
+            recovered[0].1.as_deref(),
+            Some("81d2f55b-894b-4d67-b75b-436ead477f65"),
+        );
+
+        let grandparent = create_test_file(
+            r#"{"type":"session_meta","payload":{"id":"019e5b00-0000-7000-8000-000000000001"}}"#,
+        );
+        let restored =
+            parse_codex_file_incremental(grandparent.path(), 0, CodexParseState::default());
+        let (recovered, _) = recover_orphan_usage(
+            [
+                (child.path(), &parsed.state),
+                (grandparent.path(), &restored.state),
+            ]
+            .into_iter(),
+            std::iter::empty(),
+        );
+        assert!(recovered.is_empty());
     }
 
     #[test]
@@ -4048,9 +4883,12 @@ mod tests {
     // What `codex exec --json` really prints (codex-cli 0.154.0): no
     // timestamps anywhere, and the thread id on its own first line.
     const EXEC_CAPTURE: &str = concat!(
-        r#"{"type":"thread.started","thread_id":"01a0b007-2e53-70a0-8b1f-04212dd8dd11"}"#, "\n",
-        r#"{"type":"turn.started"}"#, "\n",
-        r#"{"type":"turn.completed","usage":{"input_tokens":20826,"cached_input_tokens":12928,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}"#, "\n",
+        r#"{"type":"thread.started","thread_id":"01a0b007-2e53-70a0-8b1f-04212dd8dd11"}"#,
+        "\n",
+        r#"{"type":"turn.started"}"#,
+        "\n",
+        r#"{"type":"turn.completed","usage":{"input_tokens":20826,"cached_input_tokens":12928,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}"#,
+        "\n",
     );
 
     #[test]
@@ -4102,7 +4940,10 @@ mod tests {
             uuid_v7_timestamp_ms("01a0b007-2e53-70a0-8b1f-04212dd8dd11"),
             Some(1_789_659_655_763)
         );
-        assert_eq!(uuid_v7_timestamp_ms("01a0b007-2e53-40a0-8b1f-04212dd8dd11"), None);
+        assert_eq!(
+            uuid_v7_timestamp_ms("01a0b007-2e53-40a0-8b1f-04212dd8dd11"),
+            None
+        );
         assert_eq!(uuid_v7_timestamp_ms("not-a-uuid"), None);
     }
 

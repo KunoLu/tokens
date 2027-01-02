@@ -1234,6 +1234,29 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    // Each Zhanlu release channel has its own OpenCode-format database.
+    Zhanlu = 64 => {
+        id: "zhanlu",
+        display: "湛卢",
+        logo: Some("https://tokens.ci/clients/client-zhanlu.png"),
+        root: PathRoot::XdgData,
+        relative: "zhanlu",
+        pattern: "zhanlu*.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    Ada = 65 => {
+        id: "ada",
+        display: "Ada",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-ada.svg"),
+        root: PathRoot::XdgData,
+        relative: "ada/ada.db",
+        pattern: "ada.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1320,6 +1343,27 @@ mod tests {
             ClientId::OpenCode.logo_url(),
             Some("https://tokens.ci/clients/client-opencode.png")
         );
+        assert_eq!(ClientId::Zhanlu.display_name(), "湛卢");
+        assert_eq!(
+            ClientId::Zhanlu.logo_url(),
+            Some("https://tokens.ci/clients/client-zhanlu.png")
+        );
+    }
+
+    #[test]
+    fn test_zhanlu_client_registered_as_local_session_source() {
+        let client = ClientId::from_str("zhanlu").expect("zhanlu client should be registered");
+        assert_eq!(client, ClientId::Zhanlu);
+        assert_eq!(client.display_name(), "湛卢");
+        assert_eq!(client.data().root, PathRoot::XdgData);
+        assert_eq!(client.data().relative_path, "zhanlu");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".local/share/zhanlu")
+        );
     }
 
     #[test]
@@ -1385,7 +1429,7 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // Only local CLI clients, not Web-only submission IDs or filter aliases.
-        assert_eq!(ClientId::COUNT, 64);
+        assert_eq!(ClientId::COUNT, 66);
     }
 
     #[test]
@@ -1835,10 +1879,7 @@ mod tests {
 
         env.set("TOKENS_REASONIX_TEST_ROOT", "~/reasonix-state");
         env.remove("TOKENS_REASONIX_TEST_UNSET");
-        env.set(
-            "REASONIX_STATE_HOME",
-            "${TOKENS_REASONIX_TEST_ROOT}/nested",
-        );
+        env.set("REASONIX_STATE_HOME", "${TOKENS_REASONIX_TEST_ROOT}/nested");
         assert_eq!(
             client.data().resolve_path(reasonix_home()),
             reasonix_stats_under(native_join(

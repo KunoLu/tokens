@@ -231,9 +231,8 @@ impl Responses {
             };
             // Keep conflicting IDs in the exclusion set even if this message
             // cannot be attributed. A different message may also claim one.
-            let eligible = !evidence.turn_conflict
-                && evidence.ids.len() == 1
-                && is_route(&message.model_id);
+            let eligible =
+                !evidence.turn_conflict && evidence.ids.len() == 1 && is_route(&message.model_id);
             for id in &evidence.ids {
                 candidates
                     .entry(id.as_str())
@@ -278,7 +277,6 @@ impl Responses {
     }
 }
 
-
 #[test]
 fn conflicting_rollout_copy_vetoes_response_in_either_merge_order() {
     let mut accepted = Responses::default();
@@ -292,5 +290,8 @@ fn conflicting_rollout_copy_vetoes_response_in_either_merge_order() {
 
     assert_eq!(accepted, reverse);
     assert!(accepted.0["dedup"].turn_conflict);
-    assert_eq!(accepted.0["dedup"].ids, BTreeSet::from(["same-id".to_string()]));
+    assert_eq!(
+        accepted.0["dedup"].ids,
+        BTreeSet::from(["same-id".to_string()])
+    );
 }

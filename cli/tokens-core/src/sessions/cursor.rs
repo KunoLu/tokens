@@ -1377,7 +1377,10 @@ mod tests {
         assert_eq!(messages[0].tokens.total(), 12_430_556);
         assert!((messages[0].cost - 2.2630).abs() < 0.0001);
         // What the bug cost: summing the snapshots.
-        assert_ne!(messages[0].tokens.total(), 12_430_556 + 444_103 + 10_996_958);
+        assert_ne!(
+            messages[0].tokens.total(),
+            12_430_556 + 444_103 + 10_996_958
+        );
     }
 
     /// Rows with no `usageEventId` carry no event identity, so none of them may
@@ -1451,5 +1454,4 @@ mod tests {
 
         assert_eq!(parse_cursor_events_json(&file_path).len(), 2);
     }
-
 }

@@ -60,7 +60,11 @@ mod tests {
         let file = session_file(SESSION);
         let messages = parse_kwwk_file(file.path());
 
-        assert_eq!(messages.len(), 2, "two assistant turns; the compaction copy is not counted");
+        assert_eq!(
+            messages.len(),
+            2,
+            "two assistant turns; the compaction copy is not counted"
+        );
         let first = &messages[0];
         assert_eq!(first.client, "kwwk");
         assert_eq!(first.session_id, "66ff7a63-f706-405b-ba34-e5b4b437f29c");
@@ -109,7 +113,10 @@ mod tests {
     fn kwwk_records_dedupe_on_response_id() {
         let file = session_file(SESSION);
         let messages = parse_kwwk_file(file.path());
-        let keys: Vec<_> = messages.iter().map(|m| m.dedup_key.clone().unwrap_or_default()).collect();
+        let keys: Vec<_> = messages
+            .iter()
+            .map(|m| m.dedup_key.clone().unwrap_or_default())
+            .collect();
         assert!(keys[0].contains("msg_01A"), "{keys:?}");
         assert!(keys[1].contains("msg_01B"), "{keys:?}");
         assert_ne!(keys[0], keys[1]);
@@ -179,7 +186,8 @@ mod tests {
             let complete = session_file(&format!("{header}\n{first}\n{second}\n"));
             for files in [[&partial, &complete], [&complete, &partial]] {
                 let mut seen = HashSet::new();
-                let total: i64 = files.into_iter()
+                let total: i64 = files
+                    .into_iter()
                     .flat_map(|file| parse_kwwk_file(file.path()))
                     .filter(|message| crate::should_keep_deduped_message(&mut seen, message))
                     .map(|message| message.tokens.input)
@@ -192,15 +200,18 @@ mod tests {
     #[test]
     fn equal_counts_for_different_compaction_models_survive_complementary_copies() {
         let header = SESSION.lines().next().unwrap();
-        let copy = |sonnet, opus| session_file(&format!(
+        let copy = |sonnet, opus| {
+            session_file(&format!(
             "{header}\n{{\"type\":\"compaction\",\"timestamp\":1,\"model\":\"sonnet\",\"usage\":{{\"input\":{sonnet}}}}}\n\
              {{\"type\":\"compaction\",\"timestamp\":1,\"model\":\"opus\",\"usage\":{{\"input\":{opus}}}}}\n"
-        ));
+        ))
+        };
         let a = copy(3, 0);
         let b = copy(0, 3);
         for files in [[&a, &b, &a], [&b, &a, &b]] {
             let mut seen = HashSet::new();
-            let mut by_model: Vec<_> = files.into_iter()
+            let mut by_model: Vec<_> = files
+                .into_iter()
                 .flat_map(|file| parse_kwwk_file(file.path()))
                 .filter(|row| crate::should_keep_deduped_message(&mut seen, row))
                 .map(|row| (row.model_id, row.tokens.input))
@@ -253,8 +264,18 @@ mod tests {
                 0.25,
                 true,
             ),
-            (r#""cacheWrite1h":30,"cost":{"total":0,"billed":true}"#, 10, 0.0, true),
-            (r#""cacheWrite1h":-4,"cost":{"total":3,"billed":false}"#, 0, 0.0, false),
+            (
+                r#""cacheWrite1h":30,"cost":{"total":0,"billed":true}"#,
+                10,
+                0.0,
+                true,
+            ),
+            (
+                r#""cacheWrite1h":-4,"cost":{"total":3,"billed":false}"#,
+                0,
+                0.0,
+                false,
+            ),
             (r#""cacheWrite1h":"4","cost":{"total":3}"#, 0, 0.0, false),
             (r#""cost":{"total":3,"billed":"true"}"#, 0, 0.0, false),
             (r#""cost":{"billed":true}"#, 0, 0.0, false),
@@ -282,10 +303,12 @@ mod tests {
         assert_eq!(restored, messages);
         let pi_messages = super::super::pi::parse_pi_file(file.path());
         assert_eq!(pi_messages.len(), cases.len());
-        assert!(pi_messages.iter().all(|message| message.tokens.cache_write == 10
-            && message.cache_write_1h == 0
-            && message.cost == 0.0
-            && !message.has_authoritative_cost()));
+        assert!(pi_messages
+            .iter()
+            .all(|message| message.tokens.cache_write == 10
+                && message.cache_write_1h == 0
+                && message.cost == 0.0
+                && !message.has_authoritative_cost()));
     }
 
     #[test]

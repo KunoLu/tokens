@@ -159,7 +159,8 @@ mod platform {
     use std::sync::atomic::AtomicI32;
     use std::sync::{Mutex, MutexGuard};
 
-    const CANCEL_SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+    const CANCEL_SIGNALS: [libc::c_int; 4] =
+        [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
     static SIGNAL_SCOPE: Mutex<()> = Mutex::new(());
     static CANCELLED_BY: AtomicI32 = AtomicI32::new(0);
 
@@ -245,7 +246,9 @@ mod platform {
 
     impl Signals {
         pub(super) fn new() -> io::Result<Self> {
-            let exclusive = SIGNAL_SCOPE.lock().unwrap_or_else(|error| error.into_inner());
+            let exclusive = SIGNAL_SCOPE
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let child_action = signal_action(libc::SIGCHLD)?;
             if child_action.sa_sigaction != libc::SIG_DFL
                 || child_action.sa_flags & libc::SA_NOCLDWAIT != 0
@@ -444,7 +447,6 @@ mod platform {
         }
     }
 
-
     #[cfg(target_vendor = "apple")]
     fn group_is_idle(group: libc::pid_t) -> io::Result<bool> {
         let mut pids = [0; 2];
@@ -473,12 +475,12 @@ mod platform {
         Ok(count == 1 && pids[0] == group)
     }
 
-
     pub(super) fn prepare_stdout(stdout: &ChildStdout) -> io::Result<()> {
         let fd = stdout.as_raw_fd();
         // SAFETY: The read end is open and both fcntl calls use the required arguments.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -619,7 +621,8 @@ mod platform {
         }
 
         fn is_idle(&self) -> io::Result<bool> {
-            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+                unsafe { std::mem::zeroed() };
             // SAFETY: The job is live and `accounting` matches the information class.
             check(unsafe {
                 QueryInformationJobObject(
@@ -699,7 +702,10 @@ mod platform {
         child.try_wait()
     }
 
-    pub(super) fn wait_for_stdout(_stdout: Option<&ChildStdout>, delay: Duration) -> io::Result<()> {
+    pub(super) fn wait_for_stdout(
+        _stdout: Option<&ChildStdout>,
+        delay: Duration,
+    ) -> io::Result<()> {
         thread::sleep(delay);
         Ok(())
     }
@@ -751,7 +757,10 @@ mod tests {
 
     #[test]
     #[ignore = "subprocess fixture"]
-    #[allow(clippy::zombie_processes, reason = "the supervisor must stop this descendant")]
+    #[allow(
+        clippy::zombie_processes,
+        reason = "the supervisor must stop this descendant"
+    )]
     fn fixture_process() {
         let mode = std::env::var(MODE).unwrap();
         let dir = std::path::PathBuf::from(std::env::var_os(DIR).unwrap());
@@ -767,7 +776,10 @@ mod tests {
         if mode == "supervisor" {
             for signal in [libc::SIGINT, libc::SIGTERM] {
                 // SAFETY: Only this isolated fixture's dispositions are changed.
-                assert_ne!(unsafe { libc::signal(signal, libc::SIG_DFL) }, libc::SIG_ERR);
+                assert_ne!(
+                    unsafe { libc::signal(signal, libc::SIG_DFL) },
+                    libc::SIG_ERR
+                );
             }
             let supervisor = Supervisor::new().unwrap();
             thread::scope(|scope| {
@@ -834,14 +846,19 @@ mod tests {
         fs::rename(pending, ready).unwrap();
         if mode == "oversize" {
             let mut stdout = io::stdout().lock();
-            let _ = stdout.write_all(&[b'x'; 8192]).and_then(|()| stdout.flush());
+            let _ = stdout
+                .write_all(&[b'x'; 8192])
+                .and_then(|()| stdout.flush());
         }
         thread::sleep(Duration::from_secs(4));
         drop(lock);
     }
 
     fn assert_stopped(dir: &Path) {
-        assert!(dir.join("ready").is_file(), "fixture did not acquire its lock");
+        assert!(
+            dir.join("ready").is_file(),
+            "fixture did not acquire its lock"
+        );
         let lock = File::options()
             .read(true)
             .write(true)
@@ -849,8 +866,14 @@ mod tests {
             .unwrap();
         #[cfg(windows)]
         {
-            let pid = fs::read_to_string(dir.join("ready")).unwrap().parse().unwrap();
-            assert!(!crate::process_liveness::pid_is_alive(pid), "fixture {pid} is still running");
+            let pid = fs::read_to_string(dir.join("ready"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                !crate::process_liveness::pid_is_alive(pid),
+                "fixture {pid} is still running"
+            );
             // LockFileEx permits deferred unlock after termination. Check the
             // process above immediately, then wait only for its OS lock to clear.
             wait_for_exit(|| match fs2::FileExt::try_lock_exclusive(&lock) {
@@ -978,7 +1001,9 @@ mod tests {
                 4096,
             )
             .unwrap();
-        assert!(std::str::from_utf8(&output).unwrap().contains(ORPHAN_OUTPUT));
+        assert!(std::str::from_utf8(&output)
+            .unwrap()
+            .contains(ORPHAN_OUTPUT));
         assert!(unrelated.wait().unwrap().success());
         drop(supervisor);
         assert_eq!(subreaper_setting(), 0);
@@ -1012,7 +1037,11 @@ mod tests {
             let mut command = fixture(mode, dir.path());
             let started = Instant::now();
             let error = supervisor
-                .bounded_output(command.stdout(Stdio::piped()), Duration::from_millis(750), 4096)
+                .bounded_output(
+                    command.stdout(Stdio::piped()),
+                    Duration::from_millis(750),
+                    4096,
+                )
                 .unwrap_err();
             assert!(matches!(error, CaptureError::TimedOut), "{error:?}");
             assert!(started.elapsed() < Duration::from_secs(3));

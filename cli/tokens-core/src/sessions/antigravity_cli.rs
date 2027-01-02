@@ -49,7 +49,11 @@
 //!     - `#5` (varint)           → cache read tokens
 //!     - `#9` (varint)           → thinking / reasoning output tokens
 //!     - `#10` (varint)          → response text output tokens
-//!     - `#11` (string)          → responseId (dedup key)
+//!     - `#11` / `#7` / `#12` (string) → responseId (dedup key, in preference order)
+//! - `steps` with `step_type = 23` → checkpoint LLM calls, absent from `gen_metadata`
+//!   - `metadata.#9`             → ModelUsageStats (same layout as above)
+//!   - `metadata.#28.#2`         → retry usage (only distinct, non-empty responseIds)
+//!   - `metadata.#1` / `#8`      → created-at / completed-at Timestamp
 //! - `trajectory_metadata_blob.#2` = `{#1: seconds, #2: nanos}` → created-at
 //! - `trajectory_metadata_blob.#1.#1` (string)                  → workspace URI
 //!
@@ -62,10 +66,10 @@
 //! server-supplied name that gets renamed (`Gemini 3 Flash` → `Gemini 3.5 Flash
 //! (High)`) and could be localized.
 
-use super::utils::{open_readonly_sqlite_opt, sqlite_for_each_row_on};
+use super::utils::{open_readonly_sqlite_opt, sqlite_for_each_row_on, SqliteScan};
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::{pricing, provider_identity, TokenBreakdown};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{types::ValueRef, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -102,7 +106,7 @@ impl ConversationRead {
 
 /// Emit readable usage even if a query is incomplete. The caller can
 /// select authoritative usage independently of whether dates can be cached.
-/// Each message carries its generation index and whether its time is per turn.
+/// Each message reports whether its time is per turn and its generation index, if any.
 pub(crate) fn scan_antigravity_conversation_db(
     path: &Path,
     client: &'static str,
@@ -124,8 +128,8 @@ pub(crate) fn scan_antigravity_conversation_db(
     // attribution from anywhere in the conversation, not just from rows that
     // happen to precede it.
     //
-    // Quiet: a database without `gen_metadata` is not an Antigravity CLI
-    // database at all, so there is nothing to warn about.
+    // Checkpoint-only databases can lack `gen_metadata`. Emit readable usage
+    // in that case, but don't let it displace a complete desktop sync cache.
     let mut rows: Vec<(Option<i64>, Vec<u8>)> = Vec::new();
     let mut decoded_all = true;
     let scan = sqlite_for_each_row_on(
@@ -154,24 +158,29 @@ pub(crate) fn scan_antigravity_conversation_db(
         step_timestamps: &step_timestamps,
     };
 
+    let mut emit_usage = |mut message: UnifiedMessage, has_turn_timestamp, gen_idx| {
+        if meta.workspace_key.is_some() {
+            message.set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
+        }
+        emit(message, has_turn_timestamp, gen_idx);
+    };
     let mut seen_response_ids = HashSet::new();
     for (gen_idx, blob) in &rows {
         // `fallback_ms` is the per-row timestamp fallback; each row prefers its
         // own per-generation wall-clock stamp (see `parse_gen_metadata`).
         // `created_ms` travels separately because only a genuinely decoded
         // session created-at may anchor the inferred 1.1.18 reading.
-        if let Some((mut message, has_turn_timestamp)) =
+        if let Some((message, has_turn_timestamp)) =
             parse_gen_metadata(blob, &ctx, &mut seen_response_ids, *gen_idx)
         {
-            if meta.workspace_key.is_some() {
-                message.set_workspace(meta.workspace_key.clone(), meta.workspace_label.clone());
-            }
-            emit(message, has_turn_timestamp, *gen_idx);
+            emit_usage(message, has_turn_timestamp, *gen_idx);
         }
     }
+    let checkpoints_complete =
+        scan_checkpoint_messages(&conn, path, &ctx, &seen_response_ids, &mut emit_usage);
 
     ConversationRead {
-        usage_complete: scan.completed() && decoded_all,
+        usage_complete: scan.completed() && decoded_all && checkpoints_complete,
         dates_complete: trajectory_complete && steps_complete,
     }
 }
@@ -211,15 +220,17 @@ struct SessionModels {
     /// `gemini-pro-default` / `gemini-pro-agent`) are not ambiguous, and the
     /// first id observed is kept.
     by_display: HashMap<String, String>,
-    /// The only `#19` value among non-rejected rows, set only when they all
-    /// agree and every display label is identified. Serves rows that have
-    /// neither `#19` nor `#21`.
+    /// Model enum → canonical model id. `None` preserves conflicting evidence.
+    by_enum: HashMap<u64, Option<String>>,
+    /// The only canonical `#19` value among non-rejected rows, set only when
+    /// they agree after alias resolution and every display label is identified.
     sole_model: Option<String>,
 }
 
 impl SessionModels {
     fn from_blobs<'a>(blobs: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut by_display: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut by_enum: HashMap<u64, Option<String>> = HashMap::new();
         let mut distinct: HashSet<&str> = HashSet::new();
         let mut unresolved_labels: Vec<&str> = Vec::new();
 
@@ -243,7 +254,22 @@ impl SessionModels {
                 unresolved_labels.extend(label);
                 continue;
             }
-            distinct.insert(model);
+            let canonical = pricing::aliases::resolve_alias(model).unwrap_or(model);
+            distinct.insert(canonical);
+            let usage_enum = message_field(chat_model, 4).and_then(|usage| varint_field(usage, 1));
+            for model_enum in [varint_field(chat_model, 3), usage_enum]
+                .into_iter()
+                .flatten()
+            {
+                by_enum
+                    .entry(model_enum)
+                    .and_modify(|existing| {
+                        if existing.as_deref() != Some(canonical) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(canonical.to_owned()));
+            }
             if let Some(label) = label {
                 by_display
                     .entry(label)
@@ -261,9 +287,7 @@ impl SessionModels {
                             if existing != model {
                                 let existing_canon =
                                     pricing::aliases::resolve_alias(existing).unwrap_or(existing);
-                                let new_canon =
-                                    pricing::aliases::resolve_alias(model).unwrap_or(model);
-                                if existing_canon != new_canon {
+                                if existing_canon != canonical {
                                     *resolved = None;
                                 }
                             }
@@ -293,6 +317,7 @@ impl SessionModels {
 
         Self {
             by_display,
+            by_enum,
             sole_model,
         }
     }
@@ -336,6 +361,13 @@ fn display_label_to_model_id(label: &str) -> Option<&'static str> {
     }
 }
 
+/// Response ids have moved between fields across Antigravity builds.
+fn usage_response_id(usage: &[u8]) -> Option<&str> {
+    [11, 7, 12]
+        .into_iter()
+        .find_map(|field| non_empty_string_field(usage, field).map(str::trim))
+}
+
 struct GenContext<'a> {
     client: &'static str,
     session_id: &'a str,
@@ -357,7 +389,7 @@ fn is_rejected_generation(blob: &[u8]) -> bool {
     else {
         return true;
     };
-    non_empty_string_field(usage, 11).is_none()
+    usage_response_id(usage).is_none()
         && [2, 3, 4, 5, 9, 10]
             .into_iter()
             .all(|field| varint_field(usage, field).unwrap_or(0) == 0)
@@ -371,36 +403,9 @@ fn parse_gen_metadata<'a>(
 ) -> Option<(UnifiedMessage, bool)> {
     let chat_model = message_field(blob, 1)?;
     let usage = message_field(chat_model, 4)?;
+    let tokens = parse_model_usage(usage)?;
 
-    // Clamp untrusted u64 varints into i64 (a corrupt/malicious blob could
-    // encode a value > i64::MAX, which `as i64` would wrap to a negative count).
-    let to_i64 = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-    // ModelUsageStats protobuf fields:
-    //   #1: model enum (MODEL_PLACEHOLDER_*) — NOT a token count
-    //   #2: input_tokens
-    //   #3: output_tokens (total output = #9 + #10)
-    //   #4: cache_write_tokens
-    //   #5: cache_read_tokens
-    //   #9: thinking_output_tokens (reasoning)
-    //   #10: response_output_tokens (text output)
-    let input = to_i64(varint_field(usage, 2).unwrap_or(0));
-    let total_output = to_i64(varint_field(usage, 3).unwrap_or(0));
-    let cache_write = to_i64(varint_field(usage, 4).unwrap_or(0));
-    let cache_read = to_i64(varint_field(usage, 5).unwrap_or(0));
-    let reasoning = to_i64(varint_field(usage, 9).unwrap_or(0));
-    let response_output = to_i64(varint_field(usage, 10).unwrap_or(0));
-    let output = if response_output > 0 {
-        response_output
-    } else if total_output > 0 {
-        total_output.saturating_sub(reasoning)
-    } else {
-        0
-    };
-    if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 && reasoning == 0 {
-        return None;
-    }
-
-    let response_id = non_empty_string_field(usage, 11);
+    let response_id = usage_response_id(usage);
     if response_id.is_some_and(|id| !seen_response_ids.insert(id)) {
         return None;
     }
@@ -429,6 +434,62 @@ fn parse_gen_metadata<'a>(
         })
         .or(response_model)
         .unwrap_or("unknown");
+    let message = usage_message(
+        ctx,
+        model_raw,
+        turn_timestamp.unwrap_or(ctx.session_timestamp),
+        tokens,
+        response_id,
+    );
+    Some((message, turn_timestamp.is_some()))
+}
+
+/// Shared ModelUsageStats decoder for generations and checkpoint calls.
+fn parse_model_usage(usage: &[u8]) -> Option<TokenBreakdown> {
+    // Clamp untrusted u64 varints into i64 (a corrupt/malicious blob could
+    // encode a value > i64::MAX, which `as i64` would wrap to a negative count).
+    let to_i64 = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    // ModelUsageStats protobuf fields:
+    //   #1: model enum (MODEL_PLACEHOLDER_*) — NOT a token count
+    //   #2: input_tokens
+    //   #3: output_tokens (total output = #9 + #10)
+    //   #4: cache_write_tokens
+    //   #5: cache_read_tokens
+    //   #9: thinking_output_tokens (reasoning)
+    //   #10: response_output_tokens (text output)
+    let input = to_i64(varint_field(usage, 2).unwrap_or(0));
+    let total_output = to_i64(varint_field(usage, 3).unwrap_or(0));
+    let cache_write = to_i64(varint_field(usage, 4).unwrap_or(0));
+    let cache_read = to_i64(varint_field(usage, 5).unwrap_or(0));
+    let reasoning = to_i64(varint_field(usage, 9).unwrap_or(0));
+    let response_output = to_i64(varint_field(usage, 10).unwrap_or(0));
+    let output = if response_output > 0 {
+        response_output
+    } else if total_output > 0 {
+        total_output.saturating_sub(reasoning)
+    } else {
+        0
+    };
+    if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 && reasoning == 0 {
+        return None;
+    }
+
+    Some(TokenBreakdown {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        reasoning,
+    })
+}
+
+fn usage_message(
+    ctx: &GenContext<'_>,
+    model_raw: &str,
+    timestamp: i64,
+    tokens: TokenBreakdown,
+    response_id: Option<&str>,
+) -> UnifiedMessage {
     let model_id = pricing::aliases::resolve_alias(model_raw)
         .unwrap_or(model_raw)
         .to_string();
@@ -436,23 +497,16 @@ fn parse_gen_metadata<'a>(
         .unwrap_or("antigravity")
         .to_string();
 
-    let message = UnifiedMessage::new_with_dedup(
+    UnifiedMessage::new_with_dedup(
         ctx.client,
         model_id,
         provider_id,
         ctx.session_id,
-        turn_timestamp.unwrap_or(ctx.session_timestamp),
-        TokenBreakdown {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            reasoning,
-        },
+        timestamp,
+        tokens,
         0.0,
         response_id.map(str::to_owned),
-    );
-    Some((message, turn_timestamp.is_some()))
+    )
 }
 
 /// Session-level facts read from the single `trajectory_metadata_blob` row.
@@ -536,7 +590,7 @@ struct StepTimestamps {
 /// Antigravity CLI records generation turns in the `steps` table:
 /// - `step_type = 15` (PLANNER_RESPONSE / model turn)
 /// - `metadata.#1` is a protobuf Timestamp ({#1: seconds, #2: nanos})
-/// - `metadata.#9.#11` carries the exact same `responseId` string as `gen_metadata.chatModel.usage.#11`
+/// - `metadata.#9` carries the same usage `responseId` as `gen_metadata.chatModel.usage`
 /// - `metadata.#20.#3` carries the 0-indexed generation index matching `gen_metadata.idx`
 ///
 /// In modern agy versions (1.1.18+), `chatModel.#9` in `gen_metadata` no longer carries
@@ -554,12 +608,10 @@ fn read_step_timestamps(conn: &Connection, path: &Path) -> (StepTimestamps, bool
             let blob: Vec<u8> = row.get(0).inspect_err(|_| decoded_all = false)?;
             if let Some(ts_ms) = message_field(&blob, 1).and_then(proto_timestamp_ms) {
                 if ts_ms > 0 {
-                    if let Some(resp_id) = message_field(&blob, 9).and_then(|m| string_field(m, 11))
-                    {
-                        let resp_id = resp_id.trim();
-                        if !resp_id.is_empty() {
-                            timestamps.by_response_id.insert(resp_id.to_string(), ts_ms);
-                        }
+                    if let Some(resp_id) = message_field(&blob, 9).and_then(usage_response_id) {
+                        timestamps
+                            .by_response_id
+                            .insert(resp_id.trim().to_owned(), ts_ms);
                     }
                     if let Some(meta20) = message_field(&blob, 20) {
                         if let Some(gen_idx) = varint_field(meta20, 3) {
@@ -574,8 +626,84 @@ fn read_step_timestamps(conn: &Connection, path: &Path) -> (StepTimestamps, bool
         },
     );
     let complete = (scan.completed() && decoded_all)
-        || (scan == super::utils::SqliteScan::NotPrepared && optional_table_missing(conn, "steps"));
+        || (scan == SqliteScan::NotPrepared && optional_table_missing(conn, "steps"));
     (timestamps, complete)
+}
+
+/// Count checkpoint calls not already emitted as generations. Anonymous retries
+/// are not evidence of a new call, unlike anonymous primary checkpoints.
+fn scan_checkpoint_messages(
+    conn: &Connection,
+    path: &Path,
+    ctx: &GenContext<'_>,
+    seen_generation_ids: &HashSet<&str>,
+    emit: &mut dyn FnMut(UnifiedMessage, bool, Option<i64>),
+) -> bool {
+    let mut seen_checkpoint_ids = HashSet::new();
+    let mut decoded_all = true;
+    let scan = sqlite_for_each_row_on(
+        conn,
+        path,
+        "SELECT metadata FROM steps WHERE step_type = 23 AND metadata IS NOT NULL",
+        None,
+        &mut |row| {
+            let Ok(ValueRef::Blob(blob)) = row.get_ref(0) else {
+                decoded_all = false;
+                return Ok(());
+            };
+            let turn_timestamp = [1, 8].into_iter().find_map(|field| {
+                message_field(blob, field)
+                    .and_then(proto_timestamp_ms)
+                    .filter(|&ms| ms > 0)
+            });
+            let mut emit_call = |usage: &[u8], retry: bool| {
+                let Some(tokens) = parse_model_usage(usage) else {
+                    return;
+                };
+                let response_id = usage_response_id(usage);
+                if let Some(id) = response_id {
+                    if seen_generation_ids.contains(id) || seen_checkpoint_ids.contains(id) {
+                        return;
+                    }
+                    seen_checkpoint_ids.insert(id.to_owned());
+                } else if retry {
+                    return;
+                }
+                let model = varint_field(usage, 1)
+                    .and_then(|id| ctx.session_models.by_enum.get(&id))
+                    .and_then(Option::as_deref)
+                    .or(ctx.session_models.sole_model.as_deref())
+                    .unwrap_or("unknown");
+                let message = usage_message(
+                    ctx,
+                    model,
+                    turn_timestamp.unwrap_or(ctx.session_timestamp),
+                    tokens,
+                    response_id,
+                );
+                emit(message, turn_timestamp.is_some(), None);
+            };
+            // A primary wins over a retry from the same step regardless of wire order.
+            if let Some(usage) = message_field(blob, 9) {
+                emit_call(usage, false);
+            }
+            let mut reader = ProtoReader::new(blob);
+            while let Some((field, wire)) = reader.next_field() {
+                let (28, Wire::Len(retries)) = (field, wire) else {
+                    continue;
+                };
+                let mut retries = ProtoReader::new(retries);
+                while let Some((field, wire)) = retries.next_field() {
+                    if let (2, Wire::Len(usage)) = (field, wire) {
+                        emit_call(usage, true);
+                    }
+                }
+            }
+            Ok(())
+        },
+    );
+    (scan.completed() && decoded_all)
+        || (scan == SqliteScan::NotPrepared && optional_table_missing(conn, "steps"))
 }
 
 /// Per-generation wall-clock time from the `chatModel.#9` sub-message.
@@ -1296,7 +1424,11 @@ pub(crate) mod tests {
                 build_row(None, None, "continuation"),
                 build_failed_row("PERMISSION_DENIED (code 403)"),
                 rejected_without_usage,
-                build_row(Some("gemini-3-flash-a"), Some("Gemini 3.5 Flash (High)"), "served"),
+                build_row(
+                    Some("gemini-3-flash-a"),
+                    Some("Gemini 3.5 Flash (High)"),
+                    "served",
+                ),
             ],
         );
 
@@ -2488,13 +2620,13 @@ pub(crate) mod tests {
         let path = dir.path().join("session-1118.db");
 
         let session_created_ms = 1_781_502_653_000_i64; // build_trajectory_meta
-        // Pinned one and three days into the session rather than read off the
-        // clock. Each row stores raw micros bytes, and for some clock values
-        // the byte-reversed mirror is also a plausible time, which the parser
-        // declines as ambiguous and dates at the session start instead. That
-        // made this test fail on roughly one run in a hundred; see
-        // `agy_1_1_18_gen9_field_10_dates_the_turn` for the same pin. Past
-        // stamps never leave the session window, which only extends forward.
+                                                        // Pinned one and three days into the session rather than read off the
+                                                        // clock. Each row stores raw micros bytes, and for some clock values
+                                                        // the byte-reversed mirror is also a plausible time, which the parser
+                                                        // declines as ambiguous and dates at the session start instead. That
+                                                        // made this test fail on roughly one run in a hundred; see
+                                                        // `agy_1_1_18_gen9_field_10_dates_the_turn` for the same pin. Past
+                                                        // stamps never leave the session window, which only extends forward.
         let first_turn = 1_781_589_053_i64; // 2026-06-16
         let second_turn = 1_781_761_853_i64; // 2026-06-18
 
@@ -3064,5 +3196,267 @@ pub(crate) mod tests {
         assert_eq!(messages[0].timestamp, turn1_seconds * 1_000);
         assert_eq!(messages[1].timestamp, turn2_seconds * 1_000);
         assert!(messages.iter().all(|m| m.timestamp != session_created_ms));
+    }
+
+    fn checkpoint_usage(model_enum: u64, id_field: u64, id: &str) -> Vec<u8> {
+        let mut usage = enc_varint(1, model_enum);
+        for (field, count) in [(2, 500), (3, 340), (4, 125), (5, 16000), (9, 40)] {
+            usage.extend(enc_varint(field, count));
+        }
+        usage.extend(enc_len(id_field, id.as_bytes()));
+        usage
+    }
+
+    fn insert_checkpoint(conn: &Connection, idx: i64, blob: &[u8]) {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS steps (idx integer, step_type integer, metadata blob);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, metadata) VALUES (?1, 23, ?2)",
+            params![idx, blob],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn checkpoints_include_only_distinct_retries_and_dedup_against_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkpoint-retries.db");
+        // An unserved generation must not supply conflicting enum evidence.
+        let mut rejected_chat = enc_len(4, &enc_varint(1, 1132));
+        rejected_chat.extend(enc_len(19, b"claude-sonnet-4-6"));
+        let mut rejected = enc_len(1, &rejected_chat);
+        rejected.extend(enc_len(5, b"PERMISSION_DENIED (code 403)"));
+        // Even an ID-bearing generation cannot suppress the billable retry if
+        // it never yielded usage.
+        let mut empty = enc_len(1, &enc_len(4, &enc_len(7, b"retry")));
+        empty.extend(enc_len(5, b"DEADLINE_EXCEEDED"));
+        write_conversation(&path, &[rejected, empty, build_gen_metadata()]);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE trajectory_metadata_blob (id text, data blob);")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+            params![build_trajectory_meta()],
+        )
+        .unwrap();
+        let mut meta = enc_len(1, &enc_varint(1, 1_789_200_000));
+        let mut duplicate_primary = enc_varint(2, 1);
+        duplicate_primary.extend(enc_len(7, b"checkpoint"));
+        meta.extend(enc_len(28, &enc_len(2, &duplicate_primary)));
+        // Retries precede the primary on the wire, but must not replace it.
+        for (id_field, id) in [(12, "retry"), (11, " retry "), (11, " resp-1 "), (11, " ")] {
+            meta.extend(enc_len(
+                28,
+                &enc_len(2, &checkpoint_usage(1132, id_field, id)),
+            ));
+        }
+        meta.extend(enc_len(9, &checkpoint_usage(1132, 11, "checkpoint")));
+        insert_checkpoint(&conn, 0, &meta);
+        // A copied checkpoint within this DB must not add either call again.
+        insert_checkpoint(&conn, 1, &meta);
+        // A primary duplicated in gen_metadata is omitted, but its new retry survives.
+        let mut duplicate = enc_len(9, &checkpoint_usage(1132, 7, "resp-1"));
+        duplicate.extend(enc_len(
+            28,
+            &enc_len(2, &checkpoint_usage(1132, 12, "retry-2")),
+        ));
+        insert_checkpoint(&conn, 2, &duplicate);
+
+        let messages = parse_antigravity_cli_file(&path);
+        let ids: Vec<_> = messages.iter().map(|m| m.dedup_key.as_deref()).collect();
+        assert_eq!(
+            ids,
+            [
+                Some("resp-1"),
+                Some("checkpoint"),
+                Some("retry"),
+                Some("retry-2")
+            ]
+        );
+        for message in &messages[1..] {
+            assert_eq!(message.model_id, "gemini-3.5-flash-high");
+            assert_eq!(message.provider_id, "google");
+            assert_eq!(message.client, "antigravity-cli");
+            assert_eq!(message.session_id, "checkpoint-retries");
+            assert_eq!(message.workspace_key, messages[0].workspace_key);
+            assert!(message.workspace_key.is_some());
+            assert_eq!(message.tokens.input, 500);
+            assert_eq!(message.tokens.output, 300);
+            assert_eq!(message.tokens.reasoning, 40);
+            assert_eq!(message.tokens.cache_write, 125);
+            assert_eq!(message.tokens.cache_read, 16000);
+        }
+        assert_eq!(messages[1].timestamp, 1_789_200_000_000);
+        assert_eq!(messages[2].timestamp, 1_789_200_000_000);
+        assert_eq!(messages[3].timestamp, 1_781_502_653_000);
+    }
+
+    #[test]
+    fn checkpoints_without_generations_keep_usage_and_timestamp_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkpoint-only.db");
+        let conn = Connection::open(&path).unwrap();
+        let mut completed = enc_len(1, &enc_varint(2, 1_000_000_000)); // malformed created-at
+        completed.extend(enc_len(8, &enc_varint(1, 1_789_200_000)));
+        completed.extend(enc_len(9, &checkpoint_usage(9999, 12, "completed")));
+        insert_checkpoint(&conn, 0, &completed);
+        // Primary calls without a response id are counted, never given a made-up dedup key.
+        insert_checkpoint(&conn, 1, &enc_len(9, &checkpoint_usage(9999, 11, "")));
+        insert_checkpoint(&conn, 2, &enc_len(9, &enc_varint(1, 9999))); // zero usage
+        insert_checkpoint(&conn, 3, &[0xff; 4]);
+        insert_checkpoint(&conn, 4, &enc_len(9, &[0x12, 0x7f])); // truncated usage
+        conn.execute("INSERT INTO steps VALUES (5, 23, NULL)", [])
+            .unwrap();
+        conn.execute("INSERT INTO steps VALUES (6, 15, ?1)", params![completed])
+            .unwrap();
+        // Checkpoints carry their own timestamps and do not require a step index.
+        conn.execute("ALTER TABLE steps DROP COLUMN idx", [])
+            .unwrap();
+
+        for client in ["antigravity-cli", "antigravity"] {
+            let messages = parse_antigravity_conversation_db(&path, client);
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].timestamp, 1_789_200_000_000);
+            assert_eq!(messages[1].timestamp, file_modified_ms(&path));
+            assert_eq!(messages[0].dedup_key.as_deref(), Some("completed"));
+            assert!(messages[1].dedup_key.is_none());
+            assert!(messages
+                .iter()
+                .all(|m| m.model_id == "unknown" && m.client == client));
+        }
+    }
+
+    #[test]
+    fn malformed_checkpoint_rows_do_not_hide_readable_usage_or_make_the_scan_cacheable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial-checkpoints.db");
+        write_conversation(&path, &[build_gen_metadata()]);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE steps (idx integer, step_type integer, metadata blob);
+             INSERT INTO steps VALUES (0, 23, 'not a blob');",
+        )
+        .unwrap();
+        let mut dated = enc_len(1, &enc_varint(1, 1_789_200_000));
+        dated.extend(enc_len(9, &checkpoint_usage(1132, 11, "checkpoint")));
+        insert_checkpoint(&conn, 1, &dated);
+        insert_checkpoint(&conn, 2, &enc_len(9, &checkpoint_usage(1132, 11, "")));
+
+        let mut rows = Vec::new();
+        let read = scan_antigravity_conversation_db(
+            &path,
+            "antigravity",
+            &mut |message, has_turn_timestamp, gen_idx| {
+                rows.push((message.dedup_key, has_turn_timestamp, gen_idx));
+            },
+        );
+        assert!(!read.usage_complete);
+        assert!(!read.cacheable());
+        assert_eq!(
+            rows,
+            [
+                (Some("resp-1".to_owned()), false, Some(0)),
+                (Some("checkpoint".to_owned()), true, None),
+                (None, false, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn checkpoint_models_resolve_enums_aliases_and_sole_model_without_guessing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkpoint-models.db");
+        let row = |model_enum, model: &str, id: &str, chat_enum: bool| {
+            let mut chat = enc_len(19, model.as_bytes());
+            let mut usage = checkpoint_usage(model_enum, 11, id);
+            if chat_enum {
+                chat.extend(enc_varint(3, model_enum));
+                // This row demonstrates the chatModel.#3-only representation.
+                usage = enc_varint(2, 1);
+                usage.extend(enc_len(11, id.as_bytes()));
+            }
+            chat.extend(enc_len(4, &usage));
+            enc_len(1, &chat)
+        };
+        write_conversation(
+            &path,
+            &[
+                row(1, "gemini-3-flash-a", "g1", false),
+                row(1, "gemini-3.5-flash-high", "g2", false),
+                row(2, "claude-sonnet-4-6", "g3", true),
+                row(3, "gemini-3-flash-a", "g4", false),
+                row(3, "claude-sonnet-4-6", "g5", false),
+                row(3, "gemini-3-flash-a", "g6", false), // ambiguity stays sticky
+                row(4, "gemini-default", "g7", false),
+            ],
+        );
+        let conn = Connection::open(&path).unwrap();
+        for model_enum in 1..=5 {
+            insert_checkpoint(
+                &conn,
+                model_enum as i64,
+                &enc_len(
+                    9,
+                    &checkpoint_usage(model_enum, 11, &format!("cp-{model_enum}")),
+                ),
+            );
+        }
+        let messages = parse_antigravity_cli_file(&path);
+        let models: Vec<_> = messages[7..].iter().map(|m| m.model_id.as_str()).collect();
+        assert_eq!(
+            models,
+            [
+                "gemini-3.5-flash-high",
+                "claude-sonnet-4-6",
+                "unknown",
+                "unknown",
+                "unknown"
+            ]
+        );
+
+        let sole_path = dir.path().join("checkpoint-sole.db");
+        write_conversation(
+            &sole_path,
+            &[
+                row(1, "gemini-3-flash-a", "g1", false),
+                row(1, "gemini-3.5-flash-high", "g2", false),
+            ],
+        );
+        let conn = Connection::open(&sole_path).unwrap();
+        insert_checkpoint(&conn, 0, &enc_len(9, &checkpoint_usage(9999, 11, "sole")));
+        assert_eq!(
+            parse_antigravity_cli_file(&sole_path)[2].model_id,
+            "gemini-3.5-flash-high"
+        );
+    }
+
+    #[test]
+    fn response_id_fallbacks_apply_to_generations_and_step_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        for id_field in [7, 12] {
+            let path = dir.path().join(format!("response-id-{id_field}.db"));
+            let usage = checkpoint_usage(1132, id_field, " fallback-id ");
+            let mut chat = enc_len(4, &usage);
+            chat.extend(enc_len(19, b"gemini-3-flash-a"));
+            write_conversation(&path, &[enc_len(1, &chat)]);
+            let conn = Connection::open(&path).unwrap();
+            let mut metadata = enc_len(1, &enc_varint(1, 1_789_200_000));
+            metadata.extend(enc_len(9, &checkpoint_usage(1132, id_field, "fallback-id")));
+            insert_checkpoint(&conn, 0, &metadata);
+            conn.execute("UPDATE steps SET step_type = 15", []).unwrap();
+            let messages = parse_antigravity_cli_file(&path);
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].dedup_key.as_deref(), Some("fallback-id"));
+            assert_eq!(messages[0].timestamp, 1_789_200_000_000);
+        }
+        let mut usage = enc_len(11, b" ");
+        usage.extend(enc_len(7, b"older"));
+        usage.extend(enc_len(12, b"oldest"));
+        assert_eq!(usage_response_id(&usage), Some("older"));
+        let mut usage = enc_len(11, b"preferred");
+        usage.extend(enc_len(7, b"older"));
+        assert_eq!(usage_response_id(&usage), Some("preferred"));
     }
 }

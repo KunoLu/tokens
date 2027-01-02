@@ -215,6 +215,43 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     Then 用量在清单日期只计一次，并按可信的模型和提供商组合计价
     And 单独扫描任一副本时使用其自身证据，未知和独立记录保留
 
+  # Trace: test_antigravity_checkpoint_stale_cache_rebuilds_unchanged_databases
+  Scenario: Antigravity CLI 分支与重试按响应去重
+    Given 两个会话共享一个回答，且其中一个会话另有检查点和重试用量
+    When CLI 冷扫和热扫这些会话
+    Then 共用回答只计一次，独立的检查点与重试用量继续计入
+
+  # Trace: codex_orphan_forks_reconcile_siblings_nested_archives_and_restored_parent
+  Scenario: Codex 父会话缺失时只恢复一次共有历史
+    Given 多个分支保有同一父会话历史，且父会话文件不可用
+    When CLI 扫描这些分支，再恢复父会话文件并重扫
+    Then 两次都只计一次父历史，并保留各分支的独立用量
+
+  # Trace: zhanlu_parses_as_its_own_client_and_is_filtered_like_any_other
+  Scenario: Zhanlu 的多个安装渠道不会重复计入共有用量
+    Given Zhanlu 的两个渠道数据库都记录了同一笔用量
+    When CLI 同时扫描这两个数据库
+    Then 重复用量只计一次，并归入 Zhanlu
+
+  # Trace: ada_counts_calls_once_and_rescans_after_cleanup; ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window
+  Scenario: Ada 活动数据库清理后可重新计算覆盖范围
+    Given Ada 本地数据库的会话与辅助记录含有重叠用量
+    When CLI 汇总用量，再在 Ada 完成清理后预览覆盖提交
+    Then 同一消息只计一次，已清理的完整窗口可以被覆盖
+    But 缺失或不能完整读取的数据库不能用于覆盖历史
+
+  # Trace: later_page_error_cancels_an_earlier_inflight_page; availability_after_a_page_is_not_an_idle_sync
+  Scenario: Cursor 不发布分页不完整的计费窗口
+    Given Cursor 的计费分页仅提供了窗口的一部分
+    When CLI 同步 Cursor 用量
+    Then 同步报告失败，不用部分窗口替换已缓存的用量
+
+  # Trace: report_graph_lists_zero_cost_usage_that_has_no_price; magpie_resolves_codex_after_dedup_and_refreshes_without_rollout_changes
+  Scenario: 提交提示缺少价格的模型而不误报已定价路由
+    Given 一笔用量没有报价，另一笔可由 Magpie 证据归因到已定价模型
+    When CLI 生成提交用量及终端诊断
+    Then 只有缺少报价的模型触发零费用提醒，不改变费用或提交内容
+
   Scenario: Codex 路由仅以唯一的成功响应归因
     Given Codex 日志含有已去重的 group 和 auto 路由用量，Magpie 有同一响应的成功记录
     When CLI 冷扫、热扫或在会话增量写入后再次扫描

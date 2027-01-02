@@ -4,9 +4,9 @@
 
 use super::utils::read_file_or_none;
 use super::UnifiedMessage;
-use crate::{provider_identity, TokenBreakdown};
+use crate::{provider_identity, BucketTimezone, TokenBreakdown};
 use serde::{Deserialize, Serialize};
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Synced thread IDs become file names. Leave room for the atomic write suffix.
@@ -15,6 +15,228 @@ pub fn is_thread_id(id: &str) -> bool {
         && id.strip_prefix("T-").is_some_and(|rest| {
             !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
+}
+
+/// Account totals, not deltas: thread files can change between scans.
+#[derive(serde::Serialize, Deserialize)]
+pub struct DailyUsage {
+    pub start: i64,
+    pub end: i64,
+    pub fetched: i64,
+    pub models: BTreeMap<String, TokenBreakdown>,
+}
+
+impl DailyUsage {
+    /// Read only a valid snapshot. A failed refresh must not make a corrupt
+    /// cached report usable by the scanner.
+    pub fn read(path: &Path) -> Option<Self> {
+        if !std::fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let day: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        day.models.iter().try_fold(0i64, |sum, (name, tokens)| {
+            sum.checked_add(Self::checked_model_total(name, tokens)?)
+        })?;
+        Some(day)
+    }
+
+    pub fn checked_model_total(name: &str, tokens: &TokenBreakdown) -> Option<i64> {
+        if name.len() > 256
+            || !name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || name.contains("://")
+            || !name.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b' ' | b'-' | b'_' | b'.' | b'/' | b':' | b'@' | b'+' | b'(' | b')'
+                    )
+            })
+            || tokens.reasoning != 0
+        {
+            return None;
+        }
+        checked_usage_total(tokens)
+    }
+}
+
+// The thread parser normalizes each bucket, but a damaged export can still
+// contain a total too large to reconcile safely.
+fn checked_usage_total(tokens: &TokenBreakdown) -> Option<i64> {
+    [
+        tokens.input,
+        tokens.cache_read,
+        tokens.cache_write,
+        tokens.output,
+    ]
+    .into_iter()
+    .try_fold(0i64, |sum, n| if n < 0 { None } else { sum.checked_add(n) })
+}
+
+const DAILY_SESSION_PREFIX: &str = "amp-daily-";
+
+pub(crate) fn is_daily_summary(message: &UnifiedMessage) -> bool {
+    message.client == "amp"
+        && message.message_count == 0
+        && message.session_id.starts_with(DAILY_SESSION_PREFIX)
+}
+
+fn usage_buckets(tokens: &mut TokenBreakdown) -> [&mut i64; 4] {
+    [
+        &mut tokens.input,
+        &mut tokens.cache_read,
+        &mut tokens.cache_write,
+        &mut tokens.output,
+    ]
+}
+
+// `amp usage` prints display names where exports carry provider model IDs.
+fn model_id(name: &str) -> String {
+    let id = strip_org_prefix(name)
+        .to_ascii_lowercase()
+        .replace(' ', "-");
+    match id.split('-').next() {
+        Some("opus" | "sonnet" | "haiku" | "fable") => format!("claude-{}", id.replace('.', "-")),
+        _ => id,
+    }
+}
+
+pub(crate) fn reconcile_daily(
+    messages: &mut Vec<UnifiedMessage>,
+    dir: &Path,
+    zone: &BucketTimezone,
+) {
+    let is_real_dir = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    };
+    if !is_real_dir(dir) || !dir.parent().is_some_and(is_real_dir) {
+        return;
+    }
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut days = BTreeMap::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(day) = DailyUsage::read(&path) else {
+            continue;
+        };
+        let key = zone.day_key(day.start);
+        if day.end > day.start
+            && zone.day_key(day.end - 1) == key
+            && zone.day_key(day.end) != key
+            && zone.day_key(day.start.saturating_sub(1)) != key
+            && path.file_stem().is_some_and(|stem| stem == key.as_str())
+        {
+            days.insert(key, day);
+        }
+    }
+    if days.is_empty() {
+        return;
+    }
+    let mut grouped = BTreeMap::<String, Vec<UnifiedMessage>>::new();
+    for msg in std::mem::take(messages) {
+        let key = zone.day_key(msg.timestamp);
+        if days.contains_key(&key) {
+            grouped.entry(key).or_default().push(msg);
+        } else {
+            messages.push(msg);
+        }
+    }
+    'day: for (key, day) in days {
+        let mut rows = grouped.remove(&key).unwrap_or_default();
+        let mut totals = BTreeMap::<String, TokenBreakdown>::new();
+        for (name, tokens) in day.models {
+            *totals.entry(model_id(&name)).or_default() += &tokens;
+        }
+        // Don't combine different snapshots (or an unmatched display name)
+        // by adding a second copy of the same model's usage.
+        let mut exported = BTreeMap::<String, TokenBreakdown>::new();
+        for row in &rows {
+            let previous = exported.entry(model_id(&row.model_id)).or_default();
+            if checked_usage_total(&row.tokens)
+                .and_then(|total| previous.total().checked_add(total))
+                .is_none()
+            {
+                messages.extend(rows);
+                continue 'day;
+            }
+            *previous += &row.tokens;
+        }
+        if exported
+            .iter()
+            .any(|(id, t)| t.total() > totals.get(id).map_or(0, TokenBreakdown::total))
+        {
+            messages.extend(rows);
+            continue;
+        }
+        // Reserve overlapping buckets first. Reallocate only misclassified
+        // tokens, keeping each thread row's total, timestamp and recorded cost.
+        let mut correct_buckets = false;
+        for (id, account) in &mut totals {
+            if let Some(reserved) = exported.get_mut(id) {
+                for (account, reserved) in usage_buckets(account)
+                    .into_iter()
+                    .zip(usage_buckets(reserved))
+                {
+                    let shared = (*account).min(*reserved);
+                    correct_buckets |= shared != *reserved;
+                    *account -= shared;
+                    *reserved = shared;
+                }
+            }
+        }
+        if correct_buckets {
+            for row in &mut rows {
+                let id = model_id(&row.model_id);
+                let (Some(reserved), Some(account)) = (exported.get_mut(&id), totals.get_mut(&id))
+                else {
+                    continue;
+                };
+                let mut misplaced = 0;
+                for (tokens, reserved) in usage_buckets(&mut row.tokens)
+                    .into_iter()
+                    .zip(usage_buckets(reserved))
+                {
+                    let shared = (*tokens).min(*reserved);
+                    misplaced += *tokens - shared;
+                    *reserved -= shared;
+                    *tokens = shared;
+                }
+                for (tokens, spare) in usage_buckets(&mut row.tokens)
+                    .into_iter()
+                    .zip(usage_buckets(account))
+                {
+                    let moved = misplaced.min(*spare);
+                    *tokens += moved;
+                    *spare -= moved;
+                    misplaced -= moved;
+                }
+                debug_assert_eq!(misplaced, 0, "account totals cover all exported tokens");
+            }
+        }
+        for (id, tokens) in totals {
+            if tokens.total() > 0 {
+                let mut msg = UnifiedMessage::new(
+                    "amp",
+                    &id,
+                    get_provider_from_model(&id),
+                    format!("{DAILY_SESSION_PREFIX}{key}"),
+                    day.start,
+                    tokens,
+                    0.0,
+                );
+                msg.message_count = 0;
+                messages.push(msg);
+            }
+        }
+        messages.extend(rows);
+    }
 }
 
 /// Amp usage event from usageLedger
@@ -70,9 +292,15 @@ pub struct AmpMessageUsage {
     pub input_tokens: Option<i64>,
     #[serde(rename = "outputTokens", skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<i64>,
-    #[serde(rename = "cacheReadInputTokens", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "cacheReadInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_read_input_tokens: Option<i64>,
-    #[serde(rename = "cacheCreationInputTokens", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "cacheCreationInputTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cache_creation_input_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credits: Option<f64>,
@@ -135,7 +363,11 @@ pub fn project_cached_thread(
     }
     // Some exports contain only the usage ledger. An ID by itself is not an export.
     if thread.messages.is_none()
-        && thread.usage_ledger.as_ref().and_then(|ledger| ledger.events.as_ref()).is_none()
+        && thread
+            .usage_ledger
+            .as_ref()
+            .and_then(|ledger| ledger.events.as_ref())
+            .is_none()
     {
         return Err(UnexpectedOutput);
     }
@@ -555,10 +787,14 @@ pub(crate) fn parse_amp_source(path: &Path) -> Vec<UnifiedMessage> {
     // Resolve exact IDs first. An earlier row with identical token counts must
     // not consume an event belonging to a later message.
     message_records.retain(|message| {
-        let Some(id) = message.message_id else { return true };
+        let Some(id) = message.message_id else {
+            return true;
+        };
         let Some(index) = next_ledger_match(ledger_records.len(), search_start, |i| {
             !consumed[i] && ledger_records[i].ledger_to_message_id == Some(id)
-        }) else { return true };
+        }) else {
+            return true;
+        };
         consumed[index] = true;
         search_start = index + 1;
         merge_amp_records(&mut ledger_records[index], message);
@@ -567,7 +803,10 @@ pub(crate) fn parse_amp_source(path: &Path) -> Vec<UnifiedMessage> {
 
     search_start = 0;
     message_records.retain(|message| {
-        if message.message_id.is_some_and(|id| ledger_timings.contains_key(&id)) {
+        if message
+            .message_id
+            .is_some_and(|id| ledger_timings.contains_key(&id))
+        {
             return true;
         }
         let Some(index) = next_ledger_match(ledger_records.len(), search_start, |i| {
@@ -575,7 +814,9 @@ pub(crate) fn parse_amp_source(path: &Path) -> Vec<UnifiedMessage> {
             !consumed[i]
                 && (message.message_id.is_none() || event.ledger_to_message_id.is_none())
                 && event.matches_message_usage(message)
-        }) else { return true };
+        }) else {
+            return true;
+        };
         consumed[index] = true;
         search_start = index + 1;
         merge_amp_records(&mut ledger_records[index], message);
@@ -729,7 +970,9 @@ mod tests {
             ]}
         }"#;
         let projected = project_cached_thread("T-projected", export).unwrap();
-        assert!(!std::str::from_utf8(&projected).unwrap().contains("not cached"));
+        assert!(!std::str::from_utf8(&projected)
+            .unwrap()
+            .contains("not cached"));
         let json: serde_json::Value = serde_json::from_slice(&projected).unwrap();
         assert_eq!(json["messages"].as_array().unwrap().len(), 3);
         assert_eq!(

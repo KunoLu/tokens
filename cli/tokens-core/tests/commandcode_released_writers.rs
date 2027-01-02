@@ -60,7 +60,11 @@ fn v3_usage_counts_each_prompt_token_once() {
             assert_eq!(message.tokens.cache_read, 700, "{writer}");
             assert_eq!(message.tokens.cache_write, 200, "{writer}");
             assert_eq!(message.tokens.output, 50, "{writer}");
-            assert_eq!(message.tokens.total(), 2050, "{writer}: 2000 prompt + 50 output");
+            assert_eq!(
+                message.tokens.total(),
+                2050,
+                "{writer}: 2000 prompt + 50 output"
+            );
         }
     }
 }
@@ -85,7 +89,10 @@ fn legacy_schemas_still_parse() {
     for writer in LEGACY_WRITERS {
         let dir = TempDir::new().unwrap();
         let messages = parse_commandcode_file(&install(&dir, writer));
-        assert!(!messages.is_empty(), "{writer}: legacy transcript produced nothing");
+        assert!(
+            !messages.is_empty(),
+            "{writer}: legacy transcript produced nothing"
+        );
         assert!(
             messages.iter().all(|message| message.tokens.total() > 0),
             "{writer}: legacy turns are estimated from text"

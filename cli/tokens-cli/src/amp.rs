@@ -28,9 +28,9 @@
 //! force sync can clear retry entries for undiscovered threads. Their cached
 //! usage stays on disk, and a later discovery triggers another export.
 //!
-//! An export holds the requests of the thread's main agent only. Amp bills a
-//! thread's subagent (Task) and system-model requests (titles and the like) to
-//! the same thread, but they are not in the export, so they are not counted.
+//! Top-level message usage misses nested subagent runs and system requests.
+//! Cache checked daily account model totals separately so a later thread
+//! export can fill in detail without counting the same tokens twice.
 
 use crate::{t, tr};
 use anyhow::{Context, Result};
@@ -46,8 +46,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokens_core::sessions::amp::{is_thread_id, project_cached_thread, AmpCacheProjectionError};
 
+mod daily;
 mod process;
 
+const DEFAULT_DAYS: u16 = 2;
 const LIST_PAGE_SIZE: usize = 500;
 /// The most `amp threads search` returns.
 const SEARCH_LIMIT: usize = 100;
@@ -99,11 +101,17 @@ struct AmpSyncState {
 
 impl AmpSyncState {
     fn eligible(&self, id: &str, count: Option<i64>) -> bool {
-        count != Some(0) || self.pending.contains_key(id) || matches!(self.threads.get(id), Some(None))
+        count != Some(0)
+            || self.pending.contains_key(id)
+            || matches!(self.threads.get(id), Some(None))
     }
 
     fn needs_export(&self, id: &str, updated: DateTime<Utc>) -> bool {
-        self.threads.get(id).copied().flatten().is_none_or(|known| updated > known)
+        self.threads
+            .get(id)
+            .copied()
+            .flatten()
+            .is_none_or(|known| updated > known)
     }
 
     fn record_pending(&mut self, id: &str, updated: DateTime<Utc>) -> bool {
@@ -139,7 +147,7 @@ struct SearchedThread {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncAmpResult {
-    /// Discovery finished and either exports made progress or no updates remain.
+    /// Thread synchronization made progress or completed; first sync also requires daily success.
     pub synced: bool,
     /// Distinct eligible threads discovered this run, including before a discovery error.
     pub threads: usize,
@@ -153,6 +161,8 @@ pub struct SyncAmpResult {
     pub dropped_pending: usize,
     /// Whether a complete first sync has published valid state.
     pub auto_refresh_enabled: Option<bool>,
+    /// Daily account reconciliation can fail independently of thread sync.
+    pub daily_error: Option<String>,
     pub error: Option<String>,
 }
 
@@ -168,13 +178,16 @@ struct AmpStatus {
     last_synced_at: Option<DateTime<Utc>>,
 }
 
-pub fn run_amp_sync(force: bool, json: bool) -> Result<()> {
-    let result = sync_amp_cache_for_request(force, true);
+pub fn run_amp_sync(force: bool, days: Option<u16>, json: bool) -> Result<()> {
+    let result = sync_amp_cache_for_request(force, true, days.unwrap_or(DEFAULT_DAYS));
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
     }
 
+    if let Some(error) = &result.daily_error {
+        eprintln!("{}", tr!("top.amp.dailyFailed", error = error).yellow());
+    }
     if result.synced || result.threads != 0 || result.exported != 0 {
         let summary = tr!(
             "top.amp.synced",
@@ -198,7 +211,11 @@ pub fn run_amp_sync(force: bool, json: bool) -> Result<()> {
     }
     if let Some(error) = result.error.as_deref() {
         let warning = if result.synced && result.failed != 0 {
-            tr!("top.amp.exportsFailed", failed = result.failed, error = error)
+            tr!(
+                "top.amp.exportsFailed",
+                failed = result.failed,
+                error = error
+            )
         } else {
             tr!("top.amp.syncFailed", error = error)
         };
@@ -220,14 +237,19 @@ fn print_amp_refresh_status(enabled: bool, pending: usize) {
         }
     );
     if pending != 0 {
-        eprintln!("{}", tr!("top.amp.pendingExports", pending = pending).yellow());
+        eprintln!(
+            "{}",
+            tr!("top.amp.pendingExports", pending = pending).yellow()
+        );
     }
 }
 
-/// A legacy-only replacement keeps the first cloud sync out until upload finishes.
+/// Cloud thread and daily account caches cannot establish replacement coverage.
+/// Keep the first cloud sync out until a legacy-only replacement finishes.
 pub(super) fn guard_replacement_cache() -> Result<PolicyLock> {
     let dir = get_amp_cache_dir();
-    let lock = policy_lock(&dir).map_err(|_| anyhow::anyhow!(t!("cli.submit.ampReplaceIncomplete")))?;
+    let lock =
+        policy_lock(&dir).map_err(|_| anyhow::anyhow!(t!("cli.submit.ampReplaceIncomplete")))?;
     anyhow::ensure!(
         lock.file.metadata()?.len() == 0
             && fs::symlink_metadata(&dir).is_err_and(|err| err.kind() == ErrorKind::NotFound),
@@ -316,11 +338,11 @@ fn amp_status_at(cache_dir: &Path, amp_cli: Option<PathBuf>) -> Result<AmpStatus
 }
 
 pub fn sync_amp_cache(force: bool) -> SyncAmpResult {
-    sync_amp_cache_for_request(force, false)
+    sync_amp_cache_for_request(force, false, DEFAULT_DAYS)
 }
 
-fn sync_amp_cache_for_request(force: bool, manual: bool) -> SyncAmpResult {
-    sync_amp_cache_with(&get_amp_cache_dir(), force, manual, || {
+fn sync_amp_cache_for_request(force: bool, manual: bool, days: u16) -> SyncAmpResult {
+    sync_amp_cache_with(&get_amp_cache_dir(), force, manual, days, || {
         Amp::new(find_amp_binary().ok_or_else(|| anyhow::anyhow!(t!("top.amp.cliNotFound")))?)
     })
     .unwrap_or_else(|error| SyncAmpResult {
@@ -329,21 +351,27 @@ fn sync_amp_cache_for_request(force: bool, manual: bool) -> SyncAmpResult {
     })
 }
 
-fn sync_amp_cache_with(
-    cache_dir: &Path,
-    force: bool,
-    manual: bool,
-    prepare_amp: impl FnOnce() -> Result<Amp>,
-) -> Result<SyncAmpResult> {
-    let lock = policy_lock(cache_dir)?;
-    let dir = threads_dir(cache_dir);
-    for path in [cache_dir, dir.as_path()] {
+fn check_cache_dirs(dirs: &[&Path]) -> Result<()> {
+    for path in dirs {
         match fs::symlink_metadata(path) {
             Ok(meta) => anyhow::ensure!(meta.is_dir(), t!("top.amp.invalidState")),
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
         }
     }
+    Ok(())
+}
+
+fn sync_amp_cache_with(
+    cache_dir: &Path,
+    force: bool,
+    manual: bool,
+    days: u16,
+    prepare_amp: impl FnOnce() -> Result<Amp>,
+) -> Result<SyncAmpResult> {
+    let lock = policy_lock(cache_dir)?;
+    let dir = threads_dir(cache_dir);
+    check_cache_dirs(&[cache_dir, &dir])?;
     let (state, initialized) = load_sync_state(cache_dir)?;
     let mut state = state.unwrap_or_else(|| AmpSyncState {
         version: STATE_VERSION,
@@ -371,7 +399,7 @@ fn sync_amp_cache_with(
         path: &working_path,
         result,
     };
-    let sync = || {
+    let sync = || -> Result<()> {
         let amp = prepare_amp()?;
         // Unavailable Amp must not mark a legacy-only configuration as cloud-backed.
         if lock.file.metadata()?.len() == 0 {
@@ -379,7 +407,28 @@ fn sync_amp_cache_with(
             lock.file.sync_data()?;
         }
         fs::create_dir_all(&dir)?;
-        sync_discovered_threads(&amp, cache_dir, &dir, force, manual, initialized, &mut progress)
+        let threads =
+            sync_discovered_threads(&amp, &dir, force, manual, initialized, &mut progress);
+        // Daily snapshots can be useful even when thread discovery or exports are incomplete.
+        if !amp.processes.stopped() {
+            progress.result.daily_error = daily::sync(&amp, cache_dir, days, force)
+                .err()
+                .map(|error| error.to_string());
+        }
+        let complete = threads?;
+        if !initialized {
+            if amp.processes.stopped() || progress.result.daily_error.is_some() {
+                return Ok(());
+            }
+            if complete {
+                // Both phases must complete before the first sync enables automatic refresh.
+                fs::rename(progress.path, state_path(cache_dir))
+                    .context(t!("top.amp.writeStateFailed"))?;
+                progress.result.auto_refresh_enabled = Some(true);
+            }
+        }
+        progress.result.synced = complete || progress.result.exported != 0;
+        Ok(())
     };
     if let Err(error) = sync() {
         progress.result.error = Some(error.to_string());
@@ -419,13 +468,12 @@ impl SyncProgress<'_> {
 
 fn sync_discovered_threads(
     amp: &Amp,
-    cache_dir: &Path,
     dir: &Path,
     force: bool,
     manual: bool,
     initialized: bool,
     progress: &mut SyncProgress<'_>,
-) -> Result<()> {
+) -> Result<bool> {
     let threads = find_threads(amp, progress)?;
     let state = &progress.state;
     let exports: Vec<_> = threads
@@ -516,14 +564,8 @@ fn sync_discovered_threads(
         !amp.processes.stopped(),
         tr!("top.amp.runFailed", command = "amp threads export")
     );
-    if complete && !initialized {
-        // Publish the opt-in key only after all known first-sync work succeeds.
-        fs::rename(progress.path, state_path(cache_dir)).context(t!("top.amp.writeStateFailed"))?;
-        progress.result.auto_refresh_enabled = Some(true);
-    }
     progress.result.dropped_pending = dropped_pending;
-    progress.result.synced = complete || partial;
-    Ok(())
+    Ok(complete)
 }
 
 type DiscoveredThreads = BTreeMap<String, (DateTime<Utc>, Option<i64>)>;
@@ -557,11 +599,11 @@ fn find_threads(amp: &Amp, progress: &mut SyncProgress<'_>) -> Result<Discovered
 fn search_recent_threads(amp: &Amp) -> Result<Vec<SearchedThread>> {
     let limit = SEARCH_LIMIT.to_string();
     let args = ["author:me", "--json", "--limit", &limit];
-    let output = run_amp(amp, "search", &args, LIST_TIMEOUT)?;
-    let threads: Vec<SearchedThread> = parse_output("search", &output)?;
+    let output = run_amp(amp, "threads search", &args, LIST_TIMEOUT)?;
+    let threads: Vec<SearchedThread> = parse_output("threads search", &output)?;
     anyhow::ensure!(
         threads.iter().all(|thread| is_thread_id(&thread.id)),
-        unexpected_output("search")
+        unexpected_output("threads search")
     );
     Ok(threads)
 }
@@ -583,11 +625,11 @@ fn list_threads(
             "--offset",
             &offset_arg,
         ];
-        let output = run_amp(amp, "list", &args, LIST_TIMEOUT)?;
-        let page: Vec<ListedThread> = parse_output("list", &output)?;
+        let output = run_amp(amp, "threads list", &args, LIST_TIMEOUT)?;
+        let page: Vec<ListedThread> = parse_output("threads list", &output)?;
         anyhow::ensure!(
             page.len() <= LIST_PAGE_SIZE && page.iter().all(|thread| is_thread_id(&thread.id)),
-            unexpected_output("list")
+            unexpected_output("threads list")
         );
         // Commit valid observations before asking Amp for another page or search.
         let checkpoint = progress.observe(
@@ -603,7 +645,9 @@ fn list_threads(
                 .entry(thread.id)
                 .and_modify(|current| {
                     if candidate.0 > current.0
-                        || (candidate.0 == current.0 && current.1 == Some(0) && candidate.1 != Some(0))
+                        || (candidate.0 == current.0
+                            && current.1 == Some(0)
+                            && candidate.1 != Some(0))
                     {
                         *current = candidate;
                     }
@@ -611,7 +655,10 @@ fn list_threads(
                 .or_insert(candidate);
         }
         checkpoint?;
-        anyhow::ensure!(last_page || threads.len() > before, unexpected_output("list"));
+        anyhow::ensure!(
+            last_page || threads.len() > before,
+            unexpected_output("threads list")
+        );
         if last_page {
             return Ok(());
         }
@@ -619,8 +666,10 @@ fn list_threads(
 }
 
 fn export_thread(amp: &Amp, dir: &Path, thread_id: &str) -> Result<()> {
-    let contents =
-        usage_only_thread(thread_id, &run_amp(amp, "export", &[thread_id], EXPORT_TIMEOUT)?)?;
+    let contents = usage_only_thread(
+        thread_id,
+        &run_amp(amp, "threads export", &[thread_id], EXPORT_TIMEOUT)?,
+    )?;
     crate::commands::usage::helpers::atomic_write_secret(
         &dir.join(format!("{thread_id}.json")),
         &contents,
@@ -632,19 +681,22 @@ fn export_thread(amp: &Amp, dir: &Path, thread_id: &str) -> Result<()> {
 fn usage_only_thread(thread_id: &str, export: &[u8]) -> Result<Vec<u8>> {
     project_cached_thread(thread_id, export).map_err(|error| match error {
         AmpCacheProjectionError::OtherThread => anyhow::anyhow!(t!("top.amp.exportOfOtherThread")),
-        AmpCacheProjectionError::UnexpectedOutput => unexpected_output("export"),
+        AmpCacheProjectionError::UnexpectedOutput => unexpected_output("threads export"),
     })
 }
 
-fn parse_output<T: serde::de::DeserializeOwned>(operation: &str, output: &[u8]) -> Result<T> {
+fn parse_output<T: serde::de::DeserializeOwned>(
+    operation: &'static str,
+    output: &[u8],
+) -> Result<T> {
     // Serde errors can quote values from the payload. Never attach the source.
     serde_json::from_slice(output).map_err(|_| unexpected_output(operation))
 }
 
-fn unexpected_output(operation: &str) -> anyhow::Error {
+fn unexpected_output(operation: &'static str) -> anyhow::Error {
     anyhow::anyhow!(tr!(
         "top.amp.unexpectedOutput",
-        command = format_args!("amp threads {operation}")
+        command = format_args!("amp {operation}")
     ))
 }
 
@@ -705,12 +757,17 @@ impl Amp {
 }
 
 /// Return complete stdout only after a successful exit; never capture stderr.
-fn run_amp(amp: &Amp, operation: &str, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
+fn run_amp(
+    amp: &Amp,
+    operation: &'static str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     use process::CaptureError;
 
     let mut command = Command::new(&amp.path);
     command
-        .args(["threads", operation])
+        .args(operation.split_ascii_whitespace())
         .args(args)
         .env_remove("TOKENS_API_TOKEN")
         .stdin(Stdio::null())
@@ -722,22 +779,22 @@ fn run_amp(amp: &Amp, operation: &str, args: &[&str], timeout: Duration) -> Resu
         .map_err(|error| match error {
             CaptureError::Run => tr!(
                 "top.amp.runFailed",
-                command = format_args!("amp threads {operation}")
+                command = format_args!("amp {operation}")
             ),
             CaptureError::Stdout => tr!("top.amp.missingStreams"),
             CaptureError::TimedOut => tr!(
                 "top.amp.commandTimedOut",
-                command = format_args!("amp threads {operation}"),
+                command = format_args!("amp {operation}"),
                 seconds = timeout.as_secs()
             ),
             CaptureError::OutputTooLarge => tr!(
                 "top.amp.outputTooLarge",
-                command = format_args!("amp threads {operation}"),
+                command = format_args!("amp {operation}"),
                 mib = MAX_STDOUT_MIB
             ),
             CaptureError::Exit(status) => tr!(
                 "top.amp.commandFailed",
-                command = format_args!("amp threads {operation}"),
+                command = format_args!("amp {operation}"),
                 status = status
             ),
         })
@@ -765,7 +822,9 @@ fn policy_lock(cache_dir: &Path) -> Result<PolicyLock> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -814,7 +873,8 @@ fn read_state(path: &Path, committed: bool) -> Result<Option<AmpSyncState>> {
     }
     let bytes = fs::read(path).map_err(|_| invalid())?;
     let state: AmpSyncState = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let supported_legacy = (state.version == 2 || (committed && state.version == 1 && state.pending.is_empty()))
+    let supported_legacy = (state.version == 2
+        || (committed && state.version == 1 && state.pending.is_empty()))
         && state.threads.values().all(Option::is_some);
     anyhow::ensure!(
         (state.version == STATE_VERSION || supported_legacy)
@@ -862,7 +922,10 @@ mod tests {
             let config = tempfile::tempdir().unwrap();
             let cache = config.path().join("amp-cache");
             fs::create_dir(&cache).unwrap();
-            let fixture = Self { _config: config, cache };
+            let fixture = Self {
+                _config: config,
+                cache,
+            };
             let amp = fixture.dir().join("amp");
             fs::write(
                 &amp,
@@ -881,6 +944,7 @@ case "$1 $2" in
         ;;
     'threads search') route=search ;;
     'threads export') route=$3 ;;
+    'usage --details') printf '%s\n' 'Total tokens: 0'; exit 0 ;;
     *) exit 2 ;;
 esac
 state="$root/state.json"
@@ -918,8 +982,10 @@ printf '%s\n' "$response"
         }
 
         fn sync(&self, force: bool, explicit: bool) -> SyncAmpResult {
-            sync_amp_cache_with(self.dir(), force, explicit, || Amp::new(self.dir().join("amp")))
-                .unwrap()
+            sync_amp_cache_with(self.dir(), force, explicit, DEFAULT_DAYS, || {
+                Amp::new(self.dir().join("amp"))
+            })
+            .unwrap()
         }
     }
 
@@ -1046,14 +1112,14 @@ printf '%s\n' "$response"
         let path = state_path(&cache);
         let must_not_run =
             || -> Result<Amp> { panic!("state must be checked before Amp is prepared") };
-        let result = sync_amp_cache_with(&cache, false, false, must_not_run).unwrap();
+        let result = sync_amp_cache_with(&cache, false, false, DEFAULT_DAYS, must_not_run).unwrap();
         assert!(!result.synced);
         assert!(!path.exists());
 
         fs::create_dir(&cache).unwrap();
         let draft = initial_state_path(&cache);
         fs::write(&draft, b"not JSON").unwrap();
-        assert!(sync_amp_cache_with(&cache, true, true, must_not_run).is_err());
+        assert!(sync_amp_cache_with(&cache, true, true, DEFAULT_DAYS, must_not_run).is_err());
         assert_eq!(fs::read(&draft).unwrap(), b"not JSON");
         fs::remove_file(draft).unwrap();
 
@@ -1068,28 +1134,38 @@ printf '%s\n' "$response"
         ] {
             fs::write(&path, state).unwrap();
             for explicit in [false, true] {
-                let error = sync_amp_cache_with(&cache, true, explicit, must_not_run).unwrap_err();
+                let error = sync_amp_cache_with(&cache, true, explicit, DEFAULT_DAYS, must_not_run)
+                    .unwrap_err();
                 assert!(!format!("{error:#}").contains("private-value"));
                 assert_eq!(fs::read_to_string(&path).unwrap(), state);
             }
         }
         assert!(!threads_dir(&cache).exists());
-        assert_eq!(policy_lock(&cache).unwrap().file.metadata().unwrap().len(), 0);
+        assert_eq!(
+            policy_lock(&cache).unwrap().file.metadata().unwrap().len(),
+            0
+        );
     }
 
     #[test]
     fn failed_amp_preparation_keeps_legacy_policy_unmarked() {
         let dir = tempfile::tempdir().unwrap();
         let cache = dir.path().join("amp-cache");
-        let result = sync_amp_cache_with(&cache, false, true, || {
+        let result = sync_amp_cache_with(&cache, false, true, DEFAULT_DAYS, || {
             assert!(policy_lock(&cache).is_err());
             anyhow::bail!("synthetic Amp preparation failure");
         })
         .unwrap();
 
-        assert_eq!(result.error.as_deref(), Some("synthetic Amp preparation failure"));
+        assert_eq!(
+            result.error.as_deref(),
+            Some("synthetic Amp preparation failure")
+        );
         assert!(!cache.exists());
-        assert_eq!(policy_lock(&cache).unwrap().file.metadata().unwrap().len(), 0);
+        assert_eq!(
+            policy_lock(&cache).unwrap().file.metadata().unwrap().len(),
+            0
+        );
     }
 
     #[cfg(unix)]
@@ -1138,7 +1214,10 @@ printf '%s\n' "$response"
         assert_eq!(result["pending"], 1);
         assert_eq!(result["droppedPending"], 0);
         assert_eq!(result["autoRefreshEnabled"], false);
-        assert!(result["error"].as_str().unwrap().contains("amp threads search"));
+        assert!(result["error"]
+            .as_str()
+            .unwrap()
+            .contains("amp threads search"));
         for name in ["search.before", "initial-state.json"] {
             assert_eq!(amp.read_json(name)["pending"], json!({"T-1": UPDATED}));
         }
@@ -1203,9 +1282,15 @@ printf '%s\n' "$response"
             );
             assert_eq!(result.auto_refresh_enabled, Some(true));
             assert!(result.error.unwrap().contains(command));
-            assert_eq!(amp.read_json("list-500.before")["pending"], json!({"T-1": UPDATED}));
+            assert_eq!(
+                amp.read_json("list-500.before")["pending"],
+                json!({"T-1": UPDATED})
+            );
             let pending = json!({"T-1": UPDATED, "T-2": UPDATED});
-            assert_eq!(amp.read_json(&format!("{failed}.before"))["pending"], pending);
+            assert_eq!(
+                amp.read_json(&format!("{failed}.before"))["pending"],
+                pending
+            );
             let state = amp.read_json("state.json");
             assert_eq!(state["pending"], pending);
             assert_eq!(state["threads"], json!({"T-1": FIRST, "T-2": FIRST}));
@@ -1243,13 +1328,19 @@ printf '%s\n' "$response"
         assert!(!amp.dir().join("T-1.before").exists());
 
         amp.response("search", json!([]));
-        amp.response("list", json!([{"id":"T-1","updated":FIRST,"messageCount":0}]));
+        amp.response(
+            "list",
+            json!([{"id":"T-1","updated":FIRST,"messageCount":0}]),
+        );
         amp.response("T-1", json!({"id":"T-1","messages":[]}));
         assert_eq!(amp.sync(false, false).exported, 1);
         let state = amp.read_json("state.json");
         assert_eq!(state["threads"]["T-1"], UPDATED);
         assert!(state.get("pending").is_none());
-        amp.response("list", json!([{"id":"T-1","updated":FIRST,"messageCount":1}]));
+        amp.response(
+            "list",
+            json!([{"id":"T-1","updated":FIRST,"messageCount":1}]),
+        );
         assert_eq!(amp.sync(false, false).exported, 0);
     }
 
@@ -1279,14 +1370,23 @@ printf '%s\n' "$response"
         );
         amp.response("T-2", json!({"id":"T-2","messages":[]}));
         let result = amp.sync(true, true);
-        assert_eq!((result.exported, result.failed, result.pending), (1, 1, Some(2)));
+        assert_eq!(
+            (result.exported, result.failed, result.pending),
+            (1, 1, Some(2))
+        );
         assert_eq!(result.dropped_pending, 0);
-        assert_eq!(amp.read_json("state.json")["pending"], json!({"T-1":UPDATED,"T-4":FIRST}));
+        assert_eq!(
+            amp.read_json("state.json")["pending"],
+            json!({"T-1":UPDATED,"T-4":FIRST})
+        );
 
         amp.response("T-4", json!({"id":"T-4","messages":[]}));
         let result = amp.sync(true, true);
         assert!(result.synced);
-        assert_eq!((result.exported, result.pending, result.dropped_pending), (2, Some(0), 1));
+        assert_eq!(
+            (result.exported, result.pending, result.dropped_pending),
+            (2, Some(0), 1)
+        );
         assert_eq!(
             amp.read_json("state.json")["threads"],
             json!({"T-1":null,"T-2":FIRST,"T-3":FIRST,"T-4":FIRST}),
@@ -1311,7 +1411,11 @@ printf '%s\n' "$response"
 
         fs::remove_file(amp.dir().join("search.response")).unwrap();
         let result = amp.sync(true, true);
-        assert!(result.error.as_deref().unwrap().contains("amp threads search"));
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("amp threads search"));
         assert_eq!(result.dropped_pending, 0);
         assert_eq!(fs::read(&draft).unwrap(), original);
         assert!(!state_path(amp.dir()).exists());
@@ -1372,11 +1476,13 @@ printf '%s\n' "$response"
         assert_eq!(status["pending"], 1);
         assert_eq!(status["autoRefreshEnabled"], false);
         assert!(status["lastSyncedAt"].is_null());
-        assert!(!sync_amp_cache_with(amp.dir(), true, false, || {
-            panic!("an incomplete first sync must not authorize a refresh")
-        })
-        .unwrap()
-        .synced);
+        assert!(
+            !sync_amp_cache_with(amp.dir(), true, false, DEFAULT_DAYS, || {
+                panic!("an incomplete first sync must not authorize a refresh")
+            })
+            .unwrap()
+            .synced
+        );
 
         amp.response("search", json!([{"id":"T-1","updatedAt":FIRST}]));
         let result = amp.sync(false, true);
@@ -1458,7 +1564,7 @@ printf '%s\n' "$response"
             )
             .unwrap();
             fs::set_permissions(&amp.path, fs::Permissions::from_mode(0o700)).unwrap();
-            let error = run_amp(&amp, "export", &["T-1"], timeout).unwrap_err();
+            let error = run_amp(&amp, "threads export", &["T-1"], timeout).unwrap_err();
             assert!(!format!("{error:#}").contains("private stderr"));
         }
     }

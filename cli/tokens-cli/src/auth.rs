@@ -519,7 +519,8 @@ pub async fn login(private: bool) -> Result<()> {
                             );
                             if private {
                                 println!();
-                                return enable_private_mode(&client, &base_url, &credentials.token).await;
+                                return enable_private_mode(&client, &base_url, &credentials.token)
+                                    .await;
                             }
                             return Ok(());
                         }
@@ -685,4 +686,3 @@ mod tests {
         assert!(!is_valid_read_token("tkr_abc def"));
     }
 }
-

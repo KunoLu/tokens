@@ -645,7 +645,12 @@ fn pi_emitted_record<'a>(
     let (provider, response_id, usage, recorded_model) = if let Some(usage) = summary_usage {
         // kwwk's marker carries a metadata snapshot and aggregate usage,
         // not a summary response or its provider's response id.
-        let metadata = |key: &str| entry.extra_fields.get(key).and_then(serde_json::Value::as_str);
+        let metadata = |key: &str| {
+            entry
+                .extra_fields
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+        };
         (
             metadata("provider"),
             None,
@@ -910,15 +915,24 @@ fn parse_pi_format_file_inner(
                 let t = &unified.tokens;
                 let group = format!(
                     "{:?}:{recorded_timestamp:?}:{:?}:{:?}:{}:{}:{}:{}",
-                    unified.session_id, unified.model_id, unified.provider_id,
-                    t.input, t.output, t.cache_read, t.cache_write,
+                    unified.session_id,
+                    unified.model_id,
+                    unified.provider_id,
+                    t.input,
+                    t.output,
+                    t.cache_read,
+                    t.cache_write,
                 );
                 let mut slot = match compaction_occurrences.entry(group) {
                     std::collections::hash_map::Entry::Occupied(slot) => slot,
                     std::collections::hash_map::Entry::Vacant(slot) => slot.insert_entry(0usize),
                 };
                 *slot.get_mut() += 1;
-                unified.dedup_key = Some(format!("{namespace}:compaction:{}:{}", slot.key(), slot.get()));
+                unified.dedup_key = Some(format!(
+                    "{namespace}:compaction:{}:{}",
+                    slot.key(),
+                    slot.get()
+                ));
             } else if options.cross_session_dedup {
                 let clean_response_key = response_id
                     .filter(|id| {
@@ -1223,7 +1237,10 @@ mod tests {
             assert_eq!(reconciled[2].timestamp, 0);
         }
         // Ordinary Pi keeps usage independently of Prime's accounting join.
-        let pi_input: i64 = parse_pi_file(&child).iter().map(|row| row.tokens.input).sum();
+        let pi_input: i64 = parse_pi_file(&child)
+            .iter()
+            .map(|row| row.tokens.input)
+            .sum();
         assert_eq!(pi_input, 457);
     }
 

@@ -287,7 +287,10 @@ mod tests {
         assert_eq!(resolve_from(None, Some("zh-CN"), None), Lang::ZhCn);
         assert_eq!(resolve_from(None, None, Some("ja")), Lang::Ja);
         // ...and the flag beats the env, which beats the setting.
-        assert_eq!(resolve_from(Some("en"), Some("ja"), Some("zh-CN")), Lang::En);
+        assert_eq!(
+            resolve_from(Some("en"), Some("ja"), Some("zh-CN")),
+            Lang::En
+        );
         assert_eq!(resolve_from(None, Some("ja"), Some("zh-CN")), Lang::Ja);
     }
 

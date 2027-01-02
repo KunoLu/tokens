@@ -371,7 +371,8 @@ fn read_journal(path: &Path) -> Option<Journal> {
             "session.model_deselected" => journal.records.push(Record::ModelChange(None)),
             "session.journal_link" => {
                 if journal.previous_file.is_none() {
-                    journal.previous_file = non_empty_str(data.get("previousFile")).map(str::to_owned);
+                    journal.previous_file =
+                        non_empty_str(data.get("previousFile")).map(str::to_owned);
                 }
             }
             "session.usage_checkpoint" | "session.shutdown" => {
@@ -640,7 +641,11 @@ mod tests {
             .replace(r#""cacheReadTokens":40000"#, r#""cacheReadTokens":37000"#)
             .replace(r#""cacheWriteTokens":0"#, r#""cacheWriteTokens":7000"#);
         let events = [START, CHECKPOINT_1, CHECKPOINT_2, shutdown.as_str()];
-        let complete = [(6_000, 20_000, 4_000, 600), (0, 17_000, 3_000, 300), (0, 0, 0, 100)];
+        let complete = [
+            (6_000, 20_000, 4_000, 600),
+            (0, 17_000, 3_000, 300),
+            (0, 0, 0, 100),
+        ];
         let partial = [(0, 17_000, 3_000, 300), (0, 0, 0, 100)];
         for (lines, expected) in [(&events[..], &complete[..]), (&events[1..], &partial[..])] {
             let dir = tempfile::tempdir().unwrap();
@@ -650,7 +655,12 @@ mod tests {
                 .iter()
                 .map(|message| {
                     let tokens = &message.tokens;
-                    (tokens.input, tokens.cache_read, tokens.cache_write, tokens.output)
+                    (
+                        tokens.input,
+                        tokens.cache_read,
+                        tokens.cache_write,
+                        tokens.output,
+                    )
                 })
                 .collect();
             assert_eq!(actual.as_slice(), expected);
@@ -752,7 +762,10 @@ mod tests {
     fn model_fallback_uses_documented_snapshot_fields() {
         let first = CHECKPOINT_1
             .replace(r#""modelId":"gpt-5.4""#, r#""modelId":"auto""#)
-            .replace(r#""data":{"#, r#""data":{"currentModel":"not-a-checkpoint-field","#);
+            .replace(
+                r#""data":{"#,
+                r#""data":{"currentModel":"not-a-checkpoint-field","#,
+            );
         let mut checkpoint: Value = serde_json::from_str(CHECKPOINT_2).unwrap();
         let data = checkpoint["data"].as_object_mut().unwrap();
         let mut entries = data.remove("providerModelMetrics").unwrap();

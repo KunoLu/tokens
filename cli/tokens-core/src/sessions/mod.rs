@@ -2,6 +2,7 @@
 //!
 //! Each client has its own parser that converts to a unified message format.
 
+pub mod ada;
 pub mod alma;
 pub mod amp;
 pub mod antigravity;
@@ -18,6 +19,7 @@ pub mod copilot;
 pub mod copilot_desktop;
 pub mod copilot_session_state;
 pub mod copilot_vscode;
+pub mod craft_agent;
 pub mod crush;
 pub mod cursor;
 pub mod devin;
@@ -48,7 +50,6 @@ pub mod micode;
 pub mod mizar;
 pub mod mux;
 pub mod omp;
-pub mod craft_agent;
 pub mod openclaw;
 pub mod opencode;
 pub mod opencode_schema;
@@ -73,6 +74,7 @@ pub mod warp;
 pub mod workbuddy;
 pub mod zcode;
 pub mod zed;
+pub mod zhanlu;
 
 use crate::TokenBreakdown;
 

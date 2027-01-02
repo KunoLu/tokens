@@ -346,7 +346,10 @@ fn parse_token_usage_records(
         let Some(payload) = entry.get("payload") else {
             continue;
         };
-        let entry_type = entry.get("type").and_then(Value::as_str).unwrap_or_default();
+        let entry_type = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let event_type = payload.get("type").and_then(Value::as_str);
         let skip_replay = replay.forked_child_waiting_for_turn_context
             && replay.skip_replayed_entry(

@@ -63,10 +63,7 @@ enum Commands {
     Login {
         #[arg(long, help = "Save an existing Tokens API token without browser auth")]
         token: Option<String>,
-        #[arg(
-            long,
-            help = "Hide this account from public rankings and profiles"
-        )]
+        #[arg(long, help = "Hide this account from public rankings and profiles")]
         private: bool,
     },
     #[command(about = "Logout from Tokens")]
@@ -450,10 +447,19 @@ enum DevinCloudSubcommand {
 
 #[derive(Subcommand)]
 enum AmpSubcommand {
-    #[command(about = "Sync Amp threads from ampcode.com into local cache")]
+    #[command(about = "Sync Amp threads and daily account usage into local cache")]
     Sync {
-        #[arg(long, help = "Re-export all visible threads; on success, clear retries for threads no longer visible without deleting cached usage")]
+        #[arg(
+            long,
+            help = "Re-export visible threads and refresh requested days; clear retries for no-longer-visible threads after a successful export"
+        )]
         force: bool,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u16).range(1..=365),
+            help = "Reconcile the last N days of account usage, including today (default: 2)"
+        )]
+        days: Option<u16>,
         #[arg(long, help = "Output as JSON")]
         json: bool,
     },
@@ -902,6 +908,8 @@ pub enum ClientFilter {
     #[value(name = "raycast-agents")]
     RaycastAgents,
     Alma,
+    Zhanlu,
+    Ada,
     Synthetic,
 }
 
@@ -976,6 +984,8 @@ impl ClientFilter {
             Self::Raven => "raven",
             Self::RaycastAgents => "raycast-agents",
             Self::Alma => "alma",
+            Self::Zhanlu => "zhanlu",
+            Self::Ada => "ada",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1053,6 +1063,8 @@ impl ClientFilter {
             Self::Raven => Some(ClientId::Raven),
             Self::RaycastAgents => Some(ClientId::RaycastAgents),
             Self::Alma => Some(ClientId::Alma),
+            Self::Zhanlu => Some(ClientId::Zhanlu),
+            Self::Ada => Some(ClientId::Ada),
             Self::Synthetic => None,
         }
     }
@@ -1126,6 +1138,8 @@ impl ClientFilter {
             ClientId::Raven => Self::Raven,
             ClientId::RaycastAgents => Self::RaycastAgents,
             ClientId::Alma => Self::Alma,
+            ClientId::Zhanlu => Self::Zhanlu,
+            ClientId::Ada => Self::Ada,
         }
     }
 
@@ -1704,7 +1718,9 @@ fn submit_parser_revision(client: &str) -> u32 {
         "devin-cloud" => 1,
         "hermes" => 2,
         "amp" => 2,
-        "antigravity" | "antigravity-cli" => 2,
+        "antigravity" => 2,
+        // Forked CLI conversations can contain copies of the same response.
+        "antigravity-cli" => 3,
         "opencode" => 2,
         _ => 1,
     }
@@ -3166,6 +3182,9 @@ fn run_submit_command(
     if include_amp && replacement.is_none() && amp::has_amp_sync_state() {
         say!("{}", t!("cli.submit.syncingAmp").bright_black());
         let sync_result = amp::sync_amp_cache(false);
+        if let Some(error) = &sync_result.daily_error {
+            say!("{}", tr!("top.amp.dailyFailed", error = error).yellow());
+        }
         if sync_result.synced {
             say!(
                 "{}",
@@ -3188,8 +3207,14 @@ fn run_submit_command(
                 tr!("cli.submit.ampSyncFailedCached", error = err).yellow()
             );
         }
-        if let Some(pending) = sync_result.pending.filter(|count| *count > sync_result.failed) {
-            say!("{}", tr!("top.amp.pendingExports", pending = pending).yellow());
+        if let Some(pending) = sync_result
+            .pending
+            .filter(|count| *count > sync_result.failed)
+        {
+            say!(
+                "{}",
+                tr!("top.amp.pendingExports", pending = pending).yellow()
+            );
         }
     }
 
@@ -3261,6 +3286,12 @@ fn run_submit_command(
 
     if let Some(replacement) = replacement.as_ref() {
         for client in &replacement.clients {
+            if client == "ada" {
+                if !graph_result.ada_scan_complete {
+                    anyhow::bail!(t!("cli.submit.replaceAdaIncomplete"));
+                }
+                continue;
+            }
             let has_contribution = graph_result
                 .contributions
                 .iter()
@@ -3273,6 +3304,16 @@ fn run_submit_command(
                     end = replacement.end
                 )));
             }
+        }
+        if graph_result.contributions.is_empty() {
+            graph_result
+                .meta
+                .date_range_start
+                .clone_from(&replacement.start);
+            graph_result
+                .meta
+                .date_range_end
+                .clone_from(&replacement.end);
         }
     }
 
@@ -3327,7 +3368,10 @@ fn run_submit_command(
         .bright_black()
     );
 
-    if graph_result.summary.total_tokens == 0 {
+    let cleaned_ada_window = replacement
+        .as_ref()
+        .is_some_and(|coverage| matches!(coverage.clients.as_slice(), [client] if client == "ada"));
+    if graph_result.summary.total_tokens == 0 && !cleaned_ada_window {
         say!();
         say!("{}", t!("cli.submit.noData").yellow());
         if claude_selected {
@@ -3755,7 +3799,7 @@ fn run_warp_command(subcommand: WarpSubcommand) -> Result<()> {
 
 fn run_amp_command(subcommand: AmpSubcommand) -> Result<()> {
     match subcommand {
-        AmpSubcommand::Sync { force, json } => amp::run_amp_sync(force, json),
+        AmpSubcommand::Sync { force, days, json } => amp::run_amp_sync(force, days, json),
         AmpSubcommand::Status { json } => amp::run_amp_status(json),
     }
 }
@@ -4170,6 +4214,7 @@ mod submit_payload_tests {
             time_metrics: None,
             unpriced_submission_usage: Vec::new(),
             incomplete_cost_dates: Default::default(),
+            ada_scan_complete: false,
         }
     }
 
@@ -4373,17 +4418,30 @@ mod help_catalogues {
     #[test]
     fn json_runs_are_detected_before_parsing() {
         assert!(json_requested_in(os_args(&["status", "--json"])));
-        assert!(json_requested_in(os_args(&["--lang", "ja", "status", "--json"])));
+        assert!(json_requested_in(os_args(&[
+            "--lang", "ja", "status", "--json"
+        ])));
         assert!(!json_requested_in(os_args(&["--lang", "ja", "status"])));
         // After `--` it belongs to a wrapped command, not to us.
-        assert!(!json_requested_in(os_args(&["headless", "codex", "--", "--json"])));
+        assert!(!json_requested_in(os_args(&[
+            "headless", "codex", "--", "--json"
+        ])));
     }
 
     #[test]
     fn lang_flag_is_read_from_raw_arguments() {
-        assert_eq!(lang_flag_in(os_args(&["--lang", "ja", "status"])).as_deref(), Some("ja"));
-        assert_eq!(lang_flag_in(os_args(&["status", "--lang=zh-CN"])).as_deref(), Some("zh-CN"));
-        assert_eq!(lang_flag_in(os_args(&["status", "--", "--lang", "ja"])), None);
+        assert_eq!(
+            lang_flag_in(os_args(&["--lang", "ja", "status"])).as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            lang_flag_in(os_args(&["status", "--lang=zh-CN"])).as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            lang_flag_in(os_args(&["status", "--", "--lang", "ja"])),
+            None
+        );
         assert_eq!(lang_flag_in(os_args(&["status"])), None);
     }
 
@@ -4627,7 +4685,7 @@ mod submit_parser_revisions {
         // missuo/tokens#64: usage moves off the thread creation day.
         assert_eq!(submit_parser_revision("amp"), 2);
         assert_eq!(submit_parser_revision("antigravity"), 2);
-        assert_eq!(submit_parser_revision("antigravity-cli"), 2);
+        assert_eq!(submit_parser_revision("antigravity-cli"), 3);
         // missuo/tokens#152: claude-agent rows yield to local Claude transcripts.
         assert_eq!(submit_parser_revision("opencode"), 2);
         assert_eq!(submit_parser_revision("devin-desktop"), 1);
@@ -4656,6 +4714,20 @@ mod client_filter_tests {
         // `--client qoder` must be the CLI spelling, not the enum variant name.
         let parsed = ClientFilter::from_str("qoder", true).expect("clap value");
         assert_eq!(parsed, ClientFilter::Qoder);
+    }
+
+    #[test]
+    fn new_local_collectors_are_available_to_submit() {
+        let defaults = super::default_submit_clients();
+        for (name, client) in [
+            ("zhanlu", tokens_core::ClientId::Zhanlu),
+            ("ada", tokens_core::ClientId::Ada),
+        ] {
+            let parsed = ClientFilter::from_str(name, true).unwrap();
+            assert_eq!(parsed.to_client_id(), Some(client));
+            assert_eq!(ClientFilter::from_client_id(client).as_filter_str(), name);
+            assert!(defaults.iter().any(|id| id == name));
+        }
     }
 
     /// Every filter except the synthetic pseudo-client round-trips through its

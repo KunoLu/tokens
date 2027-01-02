@@ -19,6 +19,7 @@
   "top.amp.outputTooLarge": "`{command}` 的输出超过 {mib} MiB 上限。",
   "top.amp.runFailed": "无法运行 `{command}`",
   "top.amp.statusTitle": "ampcode.com 上的 Amp 线程",
+  "top.amp.dailyFailed": "  Amp：每日同步中断，已保留缓存用量：{error}",
   "top.amp.syncFailed": "  Amp 同步失败：{error}",
   "top.amp.synced": "  Amp：发现 {threads} 个线程，成功导出 {exported} 个",
   "top.amp.threadsLabel": "线程数：",

@@ -140,7 +140,11 @@ impl QoderSourceCache {
         }
     }
 
-    pub(crate) fn load_or_scan_ide(&self, path: &Path, source: QoderSource) -> Vec<QoderObservation> {
+    pub(crate) fn load_or_scan_ide(
+        &self,
+        path: &Path,
+        source: QoderSource,
+    ) -> Vec<QoderObservation> {
         let Ok(resolved) = path.canonicalize() else {
             return scan_qoder_ide_db(path, source).messages;
         };
@@ -222,7 +226,10 @@ impl QoderSourceCache {
     fn entry(&self, path: &Path, source: QoderSource) -> Entry {
         let source_path = CachedPath::from_path(path);
         Entry {
-            path: self.root.join(source.as_str()).join(entry_name(&source_path)),
+            path: self
+                .root
+                .join(source.as_str())
+                .join(entry_name(&source_path)),
             source_path,
         }
     }
@@ -235,7 +242,10 @@ impl QoderSourceCache {
         observations: &[QoderObservation],
         still_current: impl FnOnce() -> bool,
     ) {
-        let dir = entry.path.parent().expect("entry in the Qoder cache directory");
+        let dir = entry
+            .path
+            .parent()
+            .expect("entry in the Qoder cache directory");
         let writable = self.writable[usize::from(source == QoderSource::China)].get_or_init(|| {
             match ensure_cache_dir(&self.root).and_then(|()| ensure_cache_dir(dir)) {
                 Ok(()) => true,
@@ -270,13 +280,19 @@ impl Entry {
             if version != VERSION || source != self.source_path {
                 return Ok(None);
             }
-            let fingerprint = options().deserialize_from(&mut reader).map_err(io::Error::other)?;
+            let fingerprint = options()
+                .deserialize_from(&mut reader)
+                .map_err(io::Error::other)?;
             Ok(Some((reader, fingerprint)))
         })();
         match cached {
             Ok(cached) => cached,
             Err(error) => {
-                warn_cache_failure_once("Qoder observation cache is unreadable", &self.path, &error);
+                warn_cache_failure_once(
+                    "Qoder observation cache is unreadable",
+                    &self.path,
+                    &error,
+                );
                 None
             }
         }
@@ -406,21 +422,29 @@ fn open_header(path: &Path) -> io::Result<Option<OpenHeader>> {
         Err(error) => return Err(error),
     };
     if file.metadata()?.len() > MAX_CACHE_SHARD_BYTES {
-        return Err(io::Error::other("Qoder observation entry exceeds size limit"));
+        return Err(io::Error::other(
+            "Qoder observation entry exceeds size limit",
+        ));
     }
     let mut reader = BufReader::new(file);
     let header_options = || options().with_limit(MAX_HEADER_BYTES);
-    let version: [u32; 3] = header_options().deserialize_from(&mut reader).map_err(io::Error::other)?;
+    let version: [u32; 3] = header_options()
+        .deserialize_from(&mut reader)
+        .map_err(io::Error::other)?;
     if version[0] != VERSION[0] {
         // V1 did not record the primary path. Do not guess ownership or liveness.
         return Ok(None);
     }
-    let source_path = header_options().deserialize_from(&mut reader).map_err(io::Error::other)?;
+    let source_path = header_options()
+        .deserialize_from(&mut reader)
+        .map_err(io::Error::other)?;
     Ok(Some((reader, version, source_path)))
 }
 
 fn read_observations(mut reader: BufReader<File>) -> io::Result<Vec<QoderObservation>> {
-    let observations = options().deserialize_from(&mut reader).map_err(io::Error::other)?;
+    let observations = options()
+        .deserialize_from(&mut reader)
+        .map_err(io::Error::other)?;
     if !reader.fill_buf()?.is_empty() {
         return Err(io::Error::other("trailing data in Qoder observation entry"));
     }
@@ -436,12 +460,17 @@ fn save_entry(
 ) -> io::Result<()> {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
     let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    let tmp = entry.path.with_extension(format!("{}.{id}.tmp", std::process::id()));
+    let tmp = entry
+        .path
+        .with_extension(format!("{}.{id}.tmp", std::process::id()));
     let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         let mut writer = BufWriter::new(file);
         options()
-            .serialize_into(&mut writer, &(VERSION, &entry.source_path, fingerprint, observations))
+            .serialize_into(
+                &mut writer,
+                &(VERSION, &entry.source_path, fingerprint, observations),
+            )
             .map_err(io::Error::other)?;
         writer.flush()?;
         writer.get_ref().sync_all()?;

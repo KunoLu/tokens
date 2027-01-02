@@ -331,11 +331,15 @@ pub struct GraphResult {
     /// not part of local report aggregation or exported historical reports.
     #[serde(skip)]
     pub incomplete_cost_dates: BTreeSet<String>,
+    /// An existing Ada database was read completely, even if cleanup left no rows.
+    #[serde(skip)]
+    pub ada_scan_complete: bool,
 }
 
 /// Token-bearing usage submitted at zero cost because it cannot be priced
-/// authoritatively. The containing day is marked cost-incomplete so the server
-/// treats that amount as a floor rather than lowering a previously stored cost.
+/// authoritatively. In a submission graph the containing day is also marked
+/// cost-incomplete so the server treats that amount as a floor rather than
+/// lowering a previously stored cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpricedSubmissionUsage {
     pub provider_id: String,
@@ -446,6 +450,7 @@ fn opencode_json_superseded_by_sqlite(
 /// Callers that genuinely want the whole vector still get one: `Vec` is a sink.
 trait MessageSink {
     fn accept(&mut self, message: UnifiedMessage);
+    fn record_complete_ada_scan(&mut self) {}
 }
 
 impl MessageSink for Vec<UnifiedMessage> {
@@ -652,7 +657,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
     /// outcome rather than on its messages because it is a property of the
     /// file: the openclaw lane matches OpenClaw's per-turn mirror rows against
     /// it whether the messages were parsed just now or served from the cache.
-    type CodexSourceOutcome = (CachedParseOutcome, sessions::codex::CodexTurnCoverage);
+    /// Reconcile inherited usage across this scan, never in the cached rows.
+    type CodexSourceOutcome = (CachedParseOutcome, sessions::codex::CodexParseState);
 
     fn parse_full_log_source(
         path: &Path,
@@ -665,7 +671,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
             0,
             sessions::codex::CodexParseState::default(),
         );
-        let turn_coverage = parsed.state.turn_coverage.clone();
         let messages = finalize_codex_messages(
             parsed.messages.clone(),
             pricing,
@@ -681,7 +686,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     cache_entry: None,
                     invalidate_cache: false,
                 },
-                turn_coverage,
+                parsed.state,
             );
         }
 
@@ -689,7 +694,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             path,
             parsed.messages,
             parsed.consumed_offset,
-            parsed.state,
+            parsed.state.clone(),
             parsed.fallback_timestamp_indices,
         );
 
@@ -700,7 +705,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 cache_entry,
                 invalidate_cache: false,
             },
-            turn_coverage,
+            parsed.state,
         )
     }
 
@@ -1351,11 +1356,37 @@ fn parse_all_messages_streaming<S: MessageSink>(
     /// generic parse closure never sees, plus the mark the previous scan left
     /// on the entry. Codex has its own loader for the same reason.
     fn load_or_parse_opencode_sqlite_source(
+        client: ClientId,
         path: &Path,
         source_cache: &message_cache::SourceMessageCache,
         pricing: Option<&pricing::PricingService>,
     ) -> CachedParseOutcome {
-        let identity = message_cache::CacheIdentity::for_client(ClientId::OpenCode);
+        debug_assert!(matches!(client, ClientId::OpenCode | ClientId::Zhanlu));
+        let identity = message_cache::CacheIdentity::for_client(client);
+
+        fn scan_full(
+            client: ClientId,
+            path: &Path,
+        ) -> sessions::opencode_schema::OpenCodeSchemaScan {
+            match client {
+                ClientId::Zhanlu => sessions::zhanlu::scan_zhanlu_sqlite(path),
+                _ => sessions::opencode::scan_opencode_sqlite(path),
+            }
+        }
+
+        fn scan_incremental(
+            client: ClientId,
+            path: &Path,
+            state: &sessions::opencode_schema::OpenCodeIncrementalState,
+            cached_messages: Vec<UnifiedMessage>,
+        ) -> Option<sessions::opencode_schema::OpenCodeSchemaScan> {
+            match client {
+                ClientId::Zhanlu => {
+                    sessions::zhanlu::rescan_zhanlu_sqlite(path, state, cached_messages)
+                }
+                _ => sessions::opencode::rescan_opencode_sqlite(path, state, cached_messages),
+            }
+        }
 
         fn finish(
             identity: message_cache::CacheIdentity,
@@ -1393,13 +1424,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             path,
             cached.as_ref().map(|entry| &entry.fingerprint),
         ) else {
-            return finish(
-                identity,
-                path,
-                None,
-                sessions::opencode::scan_opencode_sqlite(path),
-                pricing,
-            );
+            return finish(identity, path, None, scan_full(client, path), pricing);
         };
 
         let fingerprint = match fingerprint_status {
@@ -1440,9 +1465,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 entry.messages.is_empty(),
             ) {
                 let state = state.clone();
-                if let Some(scan) =
-                    sessions::opencode::rescan_opencode_sqlite(path, &state, entry.messages)
-                {
+                if let Some(scan) = scan_incremental(client, path, &state, entry.messages) {
                     return finish(identity, path, Some(fingerprint), scan, pricing);
                 }
             }
@@ -1452,7 +1475,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             identity,
             path,
             Some(fingerprint),
-            sessions::opencode::scan_opencode_sqlite(path),
+            scan_full(client, path),
             pricing,
         )
     }
@@ -1490,18 +1513,16 @@ fn parse_all_messages_streaming<S: MessageSink>(
 
         if let Some(cached) = cached {
             let reparse_from_start = |invalidate_cache: bool| {
-                let (mut outcome, turn_coverage) =
-                    parse_full_log_source(path, pricing, is_headless);
+                let (mut outcome, state) = parse_full_log_source(path, pricing, is_headless);
                 outcome.invalidate_cache = invalidate_cache && outcome.cache_entry.is_none();
-                (outcome, turn_coverage)
+                (outcome, state)
             };
 
             if cached.fingerprint == fingerprint {
                 if message_cache::codex_cache_entry_matches_fingerprint(&cached, &fingerprint) {
-                    let turn_coverage = cached
+                    let state = cached
                         .codex_incremental
-                        .as_ref()
-                        .map(|incremental| incremental.state.turn_coverage.clone())
+                        .map(|incremental| incremental.state)
                         .unwrap_or_default();
                     return (
                         CachedParseOutcome {
@@ -1516,7 +1537,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                             cache_entry: None,
                             invalidate_cache: false,
                         },
-                        turn_coverage,
+                        state,
                     );
                 }
 
@@ -1550,12 +1571,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
                                 .map(|index| existing_len + index),
                         );
                         raw_messages.extend(parsed.messages);
-                        let turn_coverage = parsed.state.turn_coverage.clone();
                         let cache_entry = build_codex_cache_entry(
                             path,
                             raw_messages.clone(),
                             parsed.consumed_offset,
-                            parsed.state,
+                            parsed.state.clone(),
                             fallback_timestamp_indices.clone(),
                         );
                         if let Some(cache_entry) = cache_entry {
@@ -1574,7 +1594,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                                     cache_entry: Some(cache_entry),
                                     invalidate_cache: false,
                                 },
-                                turn_coverage,
+                                parsed.state,
                             );
                         }
                     }
@@ -1783,8 +1803,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let mut claude_session_ids: HashSet<String> = HashSet::new();
     let mut claude_turn_timestamps: HashMap<ClaudeAgentTurnKey, Vec<i64>> = HashMap::new();
     if include_claude {
-        let claude_messages =
-            parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+        let claude_messages = parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
         index_claude_messages_for_opencode_dedup(
             &claude_messages,
             &mut claude_session_ids,
@@ -1806,7 +1825,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
             messages,
             cache_entry,
             ..
-        } = load_or_parse_opencode_sqlite_source(db_path, &source_cache, pricing);
+        } = load_or_parse_opencode_sqlite_source(
+            ClientId::OpenCode,
+            db_path,
+            &source_cache,
+            pricing,
+        );
 
         // Dedup across channel-suffixed dbs: the same session can end up in
         // both `opencode.db` and `opencode-<channel>.db` if the user
@@ -1907,6 +1931,38 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
     all_messages.extend(opencode_messages);
 
+    // Parse Zhanlu (湛卢): an OpenCode fork that keeps OpenCode's SQLite schema
+    // under its own data dir (`~/.local/share/zhanlu/zhanlu*.db`). It has no
+    // legacy JSON store, and its databases were never part of the OpenCode
+    // lane, so no cross-client dedup is needed.
+    let mut zhanlu_seen: HashSet<String> = HashSet::new();
+    let mut zhanlu_messages: Vec<UnifiedMessage> = Vec::new();
+    for db_path in &scan_result.zhanlu_dbs {
+        let CachedParseOutcome {
+            messages,
+            cache_entry,
+            ..
+        } = load_or_parse_opencode_sqlite_source(ClientId::Zhanlu, db_path, &source_cache, pricing);
+
+        // Dedup across channel-suffixed dbs: the same session can end up in
+        // both `zhanlu.db` and `zhanlu-<channel>.db` if the user switches
+        // channels mid-session. `discover_zhanlu_dbs` returns paths in sorted
+        // order, so the first-seen copy is deterministic.
+        for message in messages {
+            if let Some(key) = message.dedup_key.as_ref() {
+                if !zhanlu_seen.insert(key.clone()) {
+                    continue;
+                }
+            }
+            zhanlu_messages.push(message);
+        }
+
+        if let Some(entry) = cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+    all_messages.extend(zhanlu_messages);
+
     // Parse MiMo Code: SQLite database(s)
     // OpenCode is the largest lane; release it before MiMo Code starts.
     // `micode_indices` below stores indices into `all_messages`, so this must
@@ -1991,7 +2047,77 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let mut routes = sessions::magpie::Responses::default();
     let codex_start = all_messages.len();
     let rollout_threads = codex_rollout_threads(codex_outcomes.iter().map(|(path, _)| path));
-    for (path, (outcome, mut turn_coverage)) in codex_outcomes {
+    let mut openclaw_transcripts = Vec::new();
+    let mut openclaw_codex_rollouts = Vec::new();
+    for path in scan_result.get(ClientId::OpenClaw) {
+        match sessions::openclaw::classify_openclaw_jsonl(path) {
+            sessions::openclaw::OpenClawJsonlKind::Transcript => openclaw_transcripts.push(path),
+            sessions::openclaw::OpenClawJsonlKind::CodexRollout => {
+                openclaw_codex_rollouts.push(path)
+            }
+            sessions::openclaw::OpenClawJsonlKind::CodexHomeOther => {}
+        }
+    }
+    let load_openclaw_rollouts = |cache: &message_cache::SourceMessageCache| -> Vec<_> {
+        openclaw_codex_rollouts
+            .par_iter()
+            .map(|path| {
+                (
+                    (*path).clone(),
+                    load_or_parse_codex_source(path, cache, pricing, &headless_roots),
+                )
+            })
+            .collect()
+    };
+    // An agent-owned parent is still present. Bring this read forward only
+    // when replay evidence needs it, then reuse the outcomes in the OpenClaw lane.
+    let has_inherited = codex_outcomes
+        .iter()
+        .any(|(_, (_, state))| !state.inherited.is_empty());
+    let openclaw_rollouts = has_inherited.then(|| load_openclaw_rollouts(&source_cache));
+    let (recovered, recovered_routes) = if has_inherited {
+        // Physical parent presence can prevent orphan synthesis, but an empty
+        // agent-owned rollout does not supersede a capture in the Codex lane.
+        let openclaw_parents: Vec<_> = openclaw_rollouts
+            .iter()
+            .flatten()
+            .filter_map(|(path, (_, state))| {
+                state
+                    .session_id_from_meta
+                    .as_deref()
+                    .map(std::borrow::Cow::Borrowed)
+                    .or_else(|| {
+                        sessions::codex::thread_id_from_rollout_path(path)
+                            .map(std::borrow::Cow::Owned)
+                    })
+            })
+            .collect();
+        let headless_threads = codex_outcomes.iter().flat_map(|(_, (outcome, _))| {
+            outcome.messages.iter().filter_map(|message| {
+                message
+                    .dedup_key
+                    .as_deref()
+                    .is_some_and(|key| {
+                        key.starts_with(sessions::codex::CODEX_HEADLESS_CAPTURE_KEY_PREFIX)
+                    })
+                    .then_some(message.session_id.as_str())
+            })
+        });
+        sessions::codex::recover_orphan_usage(
+            codex_outcomes
+                .iter()
+                .map(|(path, (_, state))| (path.as_path(), state)),
+            openclaw_parents
+                .iter()
+                .map(|thread| thread.as_ref())
+                .chain(headless_threads),
+        )
+    } else {
+        Default::default()
+    };
+    routes.merge(recovered_routes);
+    for (path, (outcome, state)) in codex_outcomes {
+        let mut turn_coverage = state.turn_coverage;
         routes.merge(std::mem::take(&mut turn_coverage.responses));
         let mut owned_thread: Option<String> = None;
         let mut counted_under_codex = false;
@@ -2032,6 +2158,31 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    for (mut message, turn_id) in recovered {
+        if !should_keep_deduped_message(&mut codex_seen, &message) {
+            continue;
+        }
+        message.refresh_derived_fields();
+        apply_pricing_if_available(&mut message, pricing);
+        if flush_context.include_all
+            || retain_for_requested_clients(
+                &message.client,
+                &message.model_id,
+                &message.provider_id,
+                &flush_context.requested,
+            )
+        {
+            // A partial replay never proves that an entire thread was read.
+            if let Some(turn_id) = turn_id {
+                recorded_codex_turns
+                    .turns
+                    .entry(message.session_id.clone())
+                    .or_default()
+                    .insert(turn_id);
+            }
+        }
+        all_messages.push(message);
+    }
     routes.resolve(
         &mut all_messages[codex_start..],
         home_dir,
@@ -2300,8 +2451,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
-    let (amp_paths, synced_count) = scan_result.amp_sources();
-    if !amp_paths.is_empty() {
+    if include_all || clients.iter().any(|client| client == "amp") {
+        let (amp_paths, synced_count) = scan_result.amp_sources();
         let amp_identity = message_cache::CacheIdentity::for_client(ClientId::Amp);
         let amp_outcomes: Vec<_> = amp_paths
             .par_iter()
@@ -2310,11 +2461,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     amp_identity,
                     path,
                     &source_cache,
-                    pricing,
+                    None,
                     sessions::amp::parse_amp_source,
                 )
             })
             .collect();
+        let mut amp = Vec::new();
         for (outcome, selected) in sessions::amp::mark_preferred_sources(
             amp_paths,
             synced_count,
@@ -2322,13 +2474,20 @@ fn parse_all_messages_streaming<S: MessageSink>(
             |outcome| outcome.messages.as_mut_slice(),
         ) {
             if selected {
-                all_messages.extend(outcome.messages);
+                amp.extend(outcome.messages);
             }
-            // Cache both winners and losers with the original parsed identity.
+            // Keep each source cache intact, even if another copy won this scan.
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
             }
         }
+        sessions::amp::reconcile_daily(
+            &mut amp,
+            &scanner::amp_sync_cache_root(home_dir, use_env_roots).with_file_name("daily"),
+            &BucketTimezone::from_scanner_settings(scanner_settings),
+        );
+        apply_pricing_to_messages(&mut amp, pricing);
+        all_messages.extend(amp);
     }
 
     let codebuff_outcomes: Vec<CachedParseOutcome> = if include_codebuff {
@@ -2430,31 +2589,10 @@ fn parse_all_messages_streaming<S: MessageSink>(
     // beats nothing.
     {
         let openclaw_identity = message_cache::CacheIdentity::for_client(ClientId::OpenClaw);
-        let mut openclaw_transcripts: Vec<&PathBuf> = Vec::new();
-        let mut openclaw_codex_rollouts: Vec<&PathBuf> = Vec::new();
-        for path in scan_result.get(ClientId::OpenClaw) {
-            match sessions::openclaw::classify_openclaw_jsonl(path) {
-                sessions::openclaw::OpenClawJsonlKind::Transcript => {
-                    openclaw_transcripts.push(path)
-                }
-                sessions::openclaw::OpenClawJsonlKind::CodexRollout => {
-                    openclaw_codex_rollouts.push(path)
-                }
-                sessions::openclaw::OpenClawJsonlKind::CodexHomeOther => {}
-            }
-        }
-
-        let rollout_outcomes: Vec<(PathBuf, CodexSourceOutcome)> = openclaw_codex_rollouts
-            .par_iter()
-            .map(|path| {
-                (
-                    (*path).clone(),
-                    load_or_parse_codex_source(path, &source_cache, pricing, &headless_roots),
-                )
-            })
-            .collect();
+        let rollout_outcomes =
+            openclaw_rollouts.unwrap_or_else(|| load_openclaw_rollouts(&source_cache));
         let mut rollout_messages = std::mem::take(&mut openclaw_owned_rollouts);
-        for (path, (outcome, turn_coverage)) in rollout_outcomes {
+        for (path, (outcome, state)) in rollout_outcomes {
             let thread_from_name = sessions::codex::thread_id_from_rollout_path(&path);
             let mut recorded_thread: Option<String> = None;
             for mut message in outcome.messages {
@@ -2472,7 +2610,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 rollout_messages.push(message);
             }
             if let Some(thread) = recorded_thread {
-                recorded_codex_turns.record(&thread, &turn_coverage);
+                recorded_codex_turns.record(&thread, &state.turn_coverage);
             }
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
@@ -3338,6 +3476,41 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    let ada_paths = scan_result.get(ClientId::Ada);
+    let ada_identity = message_cache::CacheIdentity::for_client(ClientId::Ada);
+    let mut ada_seen = HashSet::new();
+    // Only complete parses are cached; a cache hit therefore also proves coverage.
+    let ada_complete = std::cell::Cell::new(!ada_paths.is_empty());
+    for db_path in ada_paths {
+        let outcome = load_or_parse_source_with_fingerprint_and_policy(
+            ada_identity,
+            db_path,
+            &source_cache,
+            pricing,
+            HistoryRetention::LiveFileOnly,
+            message_cache::SourceFingerprint::check_sqlite_path,
+            |path, _| {
+                let (messages, complete) = sessions::ada::scan_ada_sqlite(path);
+                ada_complete.set(ada_complete.get() && complete);
+                (messages, complete)
+            },
+        );
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut ada_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        } else if outcome.invalidate_cache {
+            source_cache.remove(ada_identity, db_path);
+        }
+    }
+    if ada_complete.get() {
+        sink.record_complete_ada_scan();
+    }
+
     let alma_identity = message_cache::CacheIdentity::for_client(ClientId::Alma);
     let mut alma_seen = HashSet::new();
     for path in scan_result.alma_db_paths() {
@@ -3532,8 +3705,15 @@ fn parse_all_messages_streaming<S: MessageSink>(
             )
         })
         .collect();
+    // Forks copy earlier responses into new databases. Each source cache stays complete.
+    let mut antigravity_cli_seen = HashSet::new();
     for (path, outcome) in antigravity_cli_paths.iter().zip(antigravity_cli_outcomes) {
-        all_messages.extend(outcome.messages);
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut antigravity_cli_seen, message)),
+        );
         if outcome.invalidate_cache {
             source_cache.remove(identity, path);
         } else if let Some(entry) = outcome.cache_entry {
@@ -3975,6 +4155,7 @@ struct GraphSink<'a> {
     /// Merged across batches by (provider, model); counts and tokens add.
     unpriced_usage: HashMap<(String, String), (usize, i64, &'static str)>,
     incomplete_cost_dates: BTreeSet<String>,
+    ada_scan_complete: bool,
     /// First batch error, surfaced from `finish` so the outcome matches the
     /// whole-corpus path's `?` on the first failure.
     failure: Option<String>,
@@ -3996,6 +4177,7 @@ impl<'a> GraphSink<'a> {
             spans: Vec::new(),
             unpriced_usage: HashMap::new(),
             incomplete_cost_dates: BTreeSet::new(),
+            ada_scan_complete: false,
             failure: None,
         }
     }
@@ -4007,7 +4189,25 @@ impl<'a> GraphSink<'a> {
         let batch = std::mem::take(&mut self.buffer);
 
         let batch = match self.requirement {
-            GraphPricingRequirement::Lenient => batch,
+            // Estimates keep their cost here. Usage that ends up at $0 because
+            // nothing prices it is still listed, so the caller can say so.
+            GraphPricingRequirement::Lenient => {
+                if let Some(pricing) = self.pricing {
+                    for message in &batch {
+                        if message.cost == 0.0 && is_unpriced(pricing, message) {
+                            let entry = self
+                                .unpriced_usage
+                                .entry((message.provider_id.clone(), message.model_id.clone()))
+                                .or_insert_with(|| (0, 0, unpriced_reason(pricing, message)));
+                            entry.0 = entry
+                                .0
+                                .saturating_add(message.message_count.max(0) as usize);
+                            entry.1 = entry.1.saturating_add(message.tokens.total());
+                        }
+                    }
+                }
+                batch
+            }
             GraphPricingRequirement::Submission => {
                 let (mut submitted, zeroed, unpriced_usage, incomplete_cost_dates) =
                     prepare_submission_pricing(batch, self.pricing);
@@ -4036,7 +4236,7 @@ impl<'a> GraphSink<'a> {
 
         for message in &batch {
             self.daily.add(message);
-            if message.timestamp > 0 {
+            if sessionize::represents_session_activity(message) {
                 self.spans.push(sessionize::SessionSpan::from_message(
                     message,
                     &mut self.interner,
@@ -4072,7 +4272,10 @@ impl<'a> GraphSink<'a> {
         unpriced_submission_usage
             .sort_by(|a, b| (&a.provider_id, &a.model_id).cmp(&(&b.provider_id, &b.model_id)));
 
-        require_trustworthy_unpriced_usage(self.pricing, &unpriced_submission_usage)?;
+        // A local report without any pricing data still has tokens to show.
+        if matches!(self.requirement, GraphPricingRequirement::Submission) {
+            require_trustworthy_unpriced_usage(self.pricing, &unpriced_submission_usage)?;
+        }
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -4097,6 +4300,7 @@ impl<'a> GraphSink<'a> {
         result.time_metrics = Some(time_metrics);
         result.unpriced_submission_usage = unpriced_submission_usage;
         result.incomplete_cost_dates = self.incomplete_cost_dates;
+        result.ada_scan_complete = self.ada_scan_complete;
 
         for contribution in &mut result.contributions {
             if let Some(&ms) = daily_active_time.get(&contribution.date) {
@@ -4109,6 +4313,10 @@ impl<'a> GraphSink<'a> {
 }
 
 impl MessageSink for GraphSink<'_> {
+    fn record_complete_ada_scan(&mut self) {
+        self.ada_scan_complete = true;
+    }
+
     fn accept(&mut self, message: UnifiedMessage) {
         if let Some(options) = self.filter {
             if !message_passes_report_filter(&message, options) {
@@ -4170,6 +4378,8 @@ const ROUTING_LABEL_UNPRICED_REASON: &str =
     "generic routing label has no authoritative model-to-price mapping";
 const MISSING_MODEL_PRICING_REASON: &str = "no authoritative model-to-price mapping";
 const INCOMPLETE_MODEL_PRICING_REASON: &str = "pricing does not cover every populated token bucket";
+const MISSING_SERVICE_TIER_PRICING_REASON: &str =
+    "pricing does not cover the reported service tier";
 const AMBIGUOUS_MODEL_PRICING_REASON: &str =
     "model price lookup is ambiguous across non-equivalent candidates";
 const UNVERIFIED_MODEL_IDENTITY_REASON: &str =
@@ -4215,6 +4425,64 @@ fn pricing_covers_message(pricing: &pricing::PricingService, message: &UnifiedMe
     )
 }
 
+fn is_unpriced(pricing: &pricing::PricingService, message: &UnifiedMessage) -> bool {
+    has_positive_token_usage(&message.tokens)
+        && !message.has_authoritative_cost()
+        && !pricing_covers_message(pricing, message)
+}
+
+/// Why [`is_unpriced`] usage has no price, in the words shown to the user.
+fn unpriced_reason(pricing: &pricing::PricingService, message: &UnifiedMessage) -> &'static str {
+    use pricing::lookup::SubmissionSafetyGap;
+
+    if message
+        .route
+        .as_deref()
+        .and_then(sessions::magpie::Route::nonstandard_tier)
+        .is_some()
+    {
+        return MISSING_SERVICE_TIER_PRICING_REASON;
+    }
+
+    // Resolution is consulted before the routing-label reason, not
+    // after. `custom-pricing.json` is read first by
+    // `lookup_with_source_and_provider`, and stating a rate for `auto`
+    // there is the user asserting the label does name something for
+    // them — the escape hatch `lookup::ROUTING_LABELS` documents.
+    // Checking the label first told that user their label "has no
+    // authoritative model-to-price mapping" while their own file held
+    // one, hiding the fixable gap (a bucket their entry omits).
+    // Nothing regresses for unpriced labels: the resolver refuses
+    // routing labels outright, so with no custom entry this returns
+    // None and the routing-label reason still applies.
+    let resolution = pricing.resolve_for_usage_with_provider(
+        &message.model_id,
+        Some(&message.provider_id),
+        &message.tokens,
+    );
+    // The gap is read from the resolution that made the row
+    // unpublishable rather than restated here: a lookup with a single
+    // candidate is unsafe for not naming the model, and reporting it
+    // as ambiguous across candidates would describe a disagreement
+    // that never happened.
+    let safety_gap = resolution
+        .as_ref()
+        .and_then(|result| result.evidence.submission_safety_gap());
+    if let Some(gap) = safety_gap {
+        match gap {
+            SubmissionSafetyGap::PriceDisagreement => AMBIGUOUS_MODEL_PRICING_REASON,
+            SubmissionSafetyGap::UnverifiedModelIdentity => UNVERIFIED_MODEL_IDENTITY_REASON,
+            SubmissionSafetyGap::UnverifiedProviderIdentity => UNVERIFIED_PROVIDER_IDENTITY_REASON,
+        }
+    } else if resolution.is_some() {
+        INCOMPLETE_MODEL_PRICING_REASON
+    } else if is_generic_routing_label(&message.provider_id, &message.model_id) {
+        ROUTING_LABEL_UNPRICED_REASON
+    } else {
+        MISSING_MODEL_PRICING_REASON
+    }
+}
+
 fn prepare_submission_pricing(
     messages: Vec<UnifiedMessage>,
     pricing: Option<&pricing::PricingService>,
@@ -4224,8 +4492,6 @@ fn prepare_submission_pricing(
     Vec<UnpricedSubmissionUsage>,
     BTreeSet<String>,
 ) {
-    use pricing::lookup::SubmissionSafetyGap;
-
     let Some(pricing) = pricing else {
         return (messages, Vec::new(), Vec::new(), BTreeSet::new());
     };
@@ -4239,52 +4505,8 @@ fn prepare_submission_pricing(
     let mut incomplete_cost_dates = BTreeSet::new();
 
     for mut message in messages {
-        let is_unpriced = has_positive_token_usage(&message.tokens)
-            && !message.has_authoritative_cost()
-            && !pricing_covers_message(pricing, &message);
-
-        if is_unpriced {
-            // Resolution is consulted before the routing-label reason, not
-            // after. `custom-pricing.json` is read first by
-            // `lookup_with_source_and_provider`, and stating a rate for `auto`
-            // there is the user asserting the label does name something for
-            // them — the escape hatch `lookup::ROUTING_LABELS` documents.
-            // Checking the label first told that user their label "has no
-            // authoritative model-to-price mapping" while their own file held
-            // one, hiding the fixable gap (a bucket their entry omits).
-            // Nothing regresses for unpriced labels: the resolver refuses
-            // routing labels outright, so with no custom entry this returns
-            // None and the routing-label reason still applies.
-            let resolution = pricing.resolve_for_usage_with_provider(
-                &message.model_id,
-                Some(&message.provider_id),
-                &message.tokens,
-            );
-            // The gap is read from the resolution that made the row
-            // unpublishable rather than restated here: a lookup with a single
-            // candidate is unsafe for not naming the model, and reporting it
-            // as ambiguous across candidates would describe a disagreement
-            // that never happened.
-            let safety_gap = resolution
-                .as_ref()
-                .and_then(|result| result.evidence.submission_safety_gap());
-            let reason = if let Some(gap) = safety_gap {
-                match gap {
-                    SubmissionSafetyGap::PriceDisagreement => AMBIGUOUS_MODEL_PRICING_REASON,
-                    SubmissionSafetyGap::UnverifiedModelIdentity => {
-                        UNVERIFIED_MODEL_IDENTITY_REASON
-                    }
-                    SubmissionSafetyGap::UnverifiedProviderIdentity => {
-                        UNVERIFIED_PROVIDER_IDENTITY_REASON
-                    }
-                }
-            } else if resolution.is_some() {
-                INCOMPLETE_MODEL_PRICING_REASON
-            } else if is_generic_routing_label(&message.provider_id, &message.model_id) {
-                ROUTING_LABEL_UNPRICED_REASON
-            } else {
-                MISSING_MODEL_PRICING_REASON
-            };
+        if is_unpriced(pricing, &message) {
+            let reason = unpriced_reason(pricing, &message);
             let entry = unpriced_usage
                 .entry((message.provider_id.clone(), message.model_id.clone()))
                 .or_insert((0, 0, reason));
@@ -4389,10 +4611,7 @@ fn validate_priced_messages(
     let mut order: Vec<String> = Vec::new();
 
     for message in messages {
-        let unpriced = has_positive_token_usage(&message.tokens)
-            && !message.has_authoritative_cost()
-            && !pricing_covers_message(pricing, message);
-        if !unpriced {
+        if !is_unpriced(pricing, message) {
             continue;
         }
 
@@ -4708,8 +4927,8 @@ mod tests {
         parse_all_messages_with_pricing_with_cache_policy,
         parse_all_messages_with_pricing_with_env_strategy, paths, prepare_submission_pricing,
         pricing, retain_for_requested_clients, scanner, sessions, validate_priced_messages,
-        ClientId, GraphPricingRequirement, GraphSink, LocalParseOptions, MessageSink, ReportOptions,
-        SourceCachePolicy, TokenBreakdown, UnifiedMessage, UnpricedSubmissionUsage,
+        ClientId, GraphPricingRequirement, GraphSink, LocalParseOptions, MessageSink,
+        ReportOptions, SourceCachePolicy, TokenBreakdown, UnifiedMessage, UnpricedSubmissionUsage,
         AMBIGUOUS_MODEL_PRICING_REASON, GRAPH_SINK_BATCH, INCOMPLETE_MODEL_PRICING_REASON,
         MISSING_MODEL_PRICING_REASON, ROUTING_LABEL_UNPRICED_REASON,
         UNVERIFIED_MODEL_IDENTITY_REASON, UNVERIFIED_PROVIDER_IDENTITY_REASON,
@@ -4793,6 +5012,71 @@ mod tests {
         );
     }
 
+    /// Issue #206: a Magpie route label went out at $0 without a warning.
+    #[test]
+    fn report_graph_lists_zero_cost_usage_that_has_no_price() {
+        let usage = |provider: &str, model: &str, offset: i64, cost: f64| {
+            UnifiedMessage::new(
+                "alma",
+                model,
+                provider,
+                "session",
+                1_736_510_400_000 + offset,
+                TokenBreakdown {
+                    input: 100_000,
+                    output: 1_000,
+                    ..Default::default()
+                },
+                cost,
+            )
+        };
+        let mut free = usage("gateway", "declared-free", 1, 0.0);
+        free.mark_provider_reported_cost();
+        let mut messages = vec![
+            // Priced by an estimate: the cost stays, and it is not listed.
+            usage("gateway", "estimated-model", 2, 1.5),
+            free,
+        ];
+        // More than one batch, so the counts also have to add up across them.
+        messages.extend(
+            (0..=GRAPH_SINK_BATCH as i64)
+                .map(|offset| usage("magpie", "group/gemini-4-neon", 10 + offset, 0.0)),
+        );
+        let build = |pricing: &pricing::PricingService| {
+            build_graph_from_messages(
+                messages.clone(),
+                Some(pricing),
+                GraphPricingRequirement::Lenient,
+                std::time::Instant::now(),
+                &crate::bucket_tz::BucketTimezone::Local,
+            )
+            .expect("a report never fails for lack of a price")
+        };
+
+        let pricing = pricing::PricingService::new(unrelated_litellm_dataset(), HashMap::new());
+        let graph = build(&pricing);
+        assert_eq!(graph.summary.total_cost, 1.5);
+        assert!(graph.incomplete_cost_dates.is_empty());
+        let count = GRAPH_SINK_BATCH + 1;
+        assert_eq!(
+            graph.unpriced_submission_usage,
+            vec![UnpricedSubmissionUsage {
+                provider_id: "magpie".to_string(),
+                model_id: "group/gemini-4-neon".to_string(),
+                message_count: count,
+                total_tokens: count as i64 * 101_000,
+                reason: ROUTING_LABEL_UNPRICED_REASON,
+            }]
+        );
+
+        // Without any pricing data, `tokens submit` still works as before.
+        let no_data = pricing::PricingService::new(HashMap::new(), HashMap::new());
+        assert_eq!(
+            build(&no_data).summary.total_tokens,
+            graph.summary.total_tokens
+        );
+    }
+
     #[test]
     fn token_breakdown_add_assign_includes_every_field() {
         let mut total = TokenBreakdown {
@@ -4858,6 +5142,104 @@ mod tests {
             false,
             &scanner::ScannerSettings::default(),
         )
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn amp_reconciles_account_usage_after_thread_cache_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(dir.path());
+        let home = dir.path().to_str().unwrap();
+        let threads = scanner::amp_sync_cache_root(home, false);
+        let daily = threads.with_file_name("daily");
+        std::fs::create_dir_all(&threads).unwrap();
+        std::fs::create_dir_all(&daily).unwrap();
+        std::fs::write(threads.join("T-a.json"), r#"{"id":"T-a","messages":[
+            {"role":"assistant","usage":{"timestamp":"2026-01-01T16:00:00Z","model":"claude-opus-5-6","inputTokens":4}},
+            {"role":"assistant","usage":{"timestamp":"2026-01-01T17:00:00Z","model":"group/grok-4.7","cacheCreationInputTokens":11,"credits":0.05}},
+            {"role":"assistant","usage":{"timestamp":"2026-01-02T16:00:00Z","model":"claude-opus-5-6","inputTokens":30}}
+        ]}"#).unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing_with_env_strategy(
+                home,
+                &["amp".into()],
+                None,
+                false,
+                &scanner::ScannerSettings {
+                    bucket_timezone: Some("Asia/Singapore".into()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(scan().len(), 3);
+        let save = |input| {
+            let day = sessions::amp::DailyUsage {
+                start: 1767283200000,
+                end: 1767369600000,
+                fetched: 1767370000000,
+                models: [
+                    (
+                        "Opus 5.6".into(),
+                        TokenBreakdown {
+                            input,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "Grok 4.7".into(),
+                        TokenBreakdown {
+                            input: 12,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "Haiku 5.5".into(),
+                        TokenBreakdown {
+                            output: 7,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+            };
+            std::fs::write(
+                daily.join("2026-01-02.json"),
+                serde_json::to_vec(&day).unwrap(),
+            )
+            .unwrap();
+        };
+        save(-9);
+        assert_eq!(scan().iter().map(|m| m.tokens.total()).sum::<i64>(), 45);
+        save(9);
+        let rows = scan();
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 58);
+        assert!(rows
+            .iter()
+            .any(|m| m.session_id == "T-a" && m.tokens.input == 4));
+        assert!(rows.iter().any(|m| m.model_id == "claude-opus-5-6"
+            && m.tokens.input == 5
+            && m.message_count == 0));
+        let grok: Vec<_> = rows.iter().filter(|m| m.model_id == "grok-4.7").collect();
+        assert_eq!(grok.iter().map(|m| m.tokens.input).sum::<i64>(), 12);
+        assert!(grok.iter().any(|m| {
+            m.session_id == "T-a"
+                && m.tokens.input == 11
+                && m.timestamp == 1_767_286_800_000
+                && m.message_count == 1
+                && (m.cost - 0.05).abs() < 1e-10
+        }));
+        let intervals =
+            crate::sessionize::sessionize(&rows, crate::sessionize::DEFAULT_IDLE_GAP_MS);
+        assert!(!intervals.is_empty());
+        assert!(intervals
+            .iter()
+            .all(|interval| interval.session_id == "T-a"));
+        assert!(rows
+            .iter()
+            .any(|m| m.model_id == "claude-haiku-5-5" && m.tokens.output == 7));
+        // A stale account snapshot must not shrink a newer thread export.
+        save(3);
+        assert_eq!(scan().iter().map(|m| m.tokens.total()).sum::<i64>(), 45);
     }
 
     fn large_prime_contents(input: i64, child_input: i64) -> String {
@@ -5314,18 +5696,9 @@ mod tests {
             "claude-sonnet-4"
         );
 
-        assert_eq!(
-            canonical_model_id("claude-opus-4.5"),
-            "claude-opus-4-5"
-        );
-        assert_eq!(
-            canonical_model_id("claude-sonnet-4.5"),
-            "claude-sonnet-4-5"
-        );
-        assert_eq!(
-            canonical_model_id("claude-opus-4.6"),
-            "claude-opus-4-6"
-        );
+        assert_eq!(canonical_model_id("claude-opus-4.5"), "claude-opus-4-5");
+        assert_eq!(canonical_model_id("claude-sonnet-4.5"), "claude-sonnet-4-5");
+        assert_eq!(canonical_model_id("claude-opus-4.6"), "claude-opus-4-6");
         assert_eq!(
             canonical_model_id("anthropic/claude-4-6-sonnet"),
             "claude-sonnet-4-6"
@@ -5353,14 +5726,8 @@ mod tests {
             canonical_model_id("claude-sonnet-4.5(high)"),
             "claude-sonnet-4-5"
         );
-        assert_eq!(
-            canonical_model_id("gemini-3-pro(auto)"),
-            "gemini-3-pro"
-        );
-        assert_eq!(
-            canonical_model_id("gemini-2.5-pro"),
-            "gemini-2.5-pro"
-        );
+        assert_eq!(canonical_model_id("gemini-3-pro(auto)"), "gemini-3-pro");
+        assert_eq!(canonical_model_id("gemini-2.5-pro"), "gemini-2.5-pro");
 
         assert_eq!(
             canonical_model_id("claude-opus-4-5-high"),
@@ -5375,10 +5742,7 @@ mod tests {
             "claude-sonnet-4-5-high"
         );
 
-        assert_eq!(
-            canonical_model_id("claude-4-sonnet"),
-            "claude-4-sonnet"
-        );
+        assert_eq!(canonical_model_id("claude-4-sonnet"), "claude-4-sonnet");
         assert_eq!(
             canonical_model_id("claude-4-opus-thinking"),
             "claude-4-opus-thinking"
@@ -5580,6 +5944,7 @@ mod tests {
         std::fs::create_dir_all(&cli_dir).unwrap();
         let desktop_db = desktop_dir.join("desktop.db");
         let cli_db = cli_dir.join("cli.db");
+        let fork_db = cli_dir.join("fork.db");
         write_conversation(
             &desktop_db,
             &[build_row(Some("gemini-3-flash-a"), None, "resp-desktop")],
@@ -5588,15 +5953,26 @@ mod tests {
             &cli_db,
             &[build_row(Some("gemini-3-flash-a"), None, "resp-cli")],
         );
+        write_conversation(
+            &fork_db,
+            &[
+                build_row(Some("gemini-3-flash-a"), None, " resp-cli "),
+                build_row(Some("gemini-3-flash-a"), None, "resp-fork"),
+            ],
+        );
 
         let clients = ["antigravity".to_string(), "antigravity-cli".to_string()];
         let cold = parse_all_messages_with_pricing(home, &clients, None);
-        assert_eq!(cold.len(), 2);
+        assert_eq!(cold.len(), 3);
+        assert!(cold
+            .iter()
+            .any(|m| m.dedup_key.as_deref() == Some("resp-fork")));
 
         let persisted = message_cache::SourceMessageCache::load();
         for (client, db) in [
             (ClientId::Antigravity, &desktop_db),
             (ClientId::AntigravityCli, &cli_db),
+            (ClientId::AntigravityCli, &fork_db),
         ] {
             assert!(
                 persisted
@@ -5620,7 +5996,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let refreshed = parse_all_messages_with_pricing(home, &clients, None);
-        assert_eq!(refreshed.len(), 3);
+        assert_eq!(refreshed.len(), 4);
     }
 
     #[test]
@@ -7641,10 +8017,7 @@ mod tests {
         assert!(
             codebuff_only.iter().all(|m| m.client == "codebuff"),
             "all reported rows must be codebuff, got {:?}",
-            codebuff_only
-                .iter()
-                .map(|m| &m.client)
-                .collect::<Vec<_>>()
+            codebuff_only.iter().map(|m| &m.client).collect::<Vec<_>>()
         );
         assert_eq!(codebuff_only[0].tokens.input, 500);
         assert_eq!(codebuff_only[0].tokens.output, 200);
@@ -8243,6 +8616,77 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
+    fn ada_counts_calls_once_and_rescans_after_cleanup() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(home.path());
+        let db = home.path().join(".local/share/ada/ada.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            r#"PRAGMA journal_mode=WAL;
+               PRAGMA wal_autocheckpoint=0;
+               CREATE TABLE events (id TEXT PRIMARY KEY, session_id TEXT, ts_ns INTEGER,
+                                    kind TEXT, tokens_in INTEGER, tokens_out INTEGER, payload BLOB);
+               INSERT INTO events VALUES
+               ('a','root',1756548001123456789,'assistant',100,12,CAST('{
+                 "message_id":"m_1","model":"claude-opus-4-6","src":"anthropic-messages|anthropic/alias",
+                 "content":[{"text":"private"}],"usage":{"cost_usd":0.015,
+                 "cache_read_input_tokens":60,"cache_creation_input_tokens":10}}' AS BLOB)),
+               ('b','child',1756548002000000000,'assistant',15,6,
+                 '{"message_id":"m_2","src":"openai-completions|openrouter/vendor/model"}'),
+               ('c','root',1756548003000000000,'compaction',30,3,
+                 '{"message_id":"m_4","model":"summary","src":"openai-completions|openai/summary"}'),
+               ('d','root',1756548004000000000,'agent_report',15,6,'{}'),
+               ('e','root',1756548005000000000,'assistant',99,1,'{"message_id":"m_mock","model":"mock"}'),
+               ('f','root',1756548006000000000,'assistant',10,9,'malformed'),
+               ('g','root',1756548007000000000,'user',10,9,'{}'),
+               ('h','root',1756548008000000000,'model_usage',40,1,
+                 '{"message_id":"m_3","role":"reviewer","src":"system-one|cloudflare/clef-flash"}'),
+               ('i','root',1756548008000000000,'model_usage',40,1,
+                 '{"message_id":"m_5","role":"title","src":"openai-completions|openai/mini"}'),
+               ('j','root',1756548009000000000,'compaction',30,3,'{"model":"missing-id"}'),
+               ('k','root',1756548010000000000,'model_usage',7,2,
+                 '{"message_id":"m_plugin","role":"plugin","src":"openai-completions|openai/plugin-model"}');
+               INSERT INTO events SELECT 'copy-'||id,'copy',ts_ns,kind,tokens_in,tokens_out,payload
+                 FROM events WHERE id IN ('a','c','h','i');"#,
+        )
+        .unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["ada".into()], None)
+        };
+        let rows = scan();
+        assert_eq!(rows.len(), 6);
+        let reply = rows
+            .iter()
+            .find(|m| m.model_id == "claude-opus-4-6")
+            .unwrap();
+        assert_eq!(reply.timestamp, 1_756_548_001_123);
+        assert_eq!(reply.provider_id, "anthropic");
+        assert_eq!(reply.tokens.input, 30);
+        assert_eq!(reply.tokens.cache_read, 60);
+        assert_eq!(reply.tokens.cache_write, 10);
+        assert_eq!(reply.tokens.total(), 112);
+        assert_eq!(reply.cost, 0.015);
+        let child = rows.iter().find(|m| m.session_id == "child").unwrap();
+        assert_eq!(child.model_id, "vendor/model");
+        assert_eq!(child.provider_id, "openrouter");
+        let review = rows.iter().find(|m| m.model_id == "clef-flash").unwrap();
+        assert_eq!(review.provider_id, "cloudflare");
+        assert!(rows.iter().any(|m| m.model_id == "mini"));
+        assert!(rows
+            .iter()
+            .any(|m| m.model_id == "plugin-model" && m.tokens.total() == 9));
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 257);
+
+        conn.execute("DELETE FROM events WHERE session_id != 'copy'", [])
+            .unwrap();
+        assert_eq!(scan().len(), 4);
+        conn.execute("DELETE FROM events", []).unwrap();
+        assert!(scan().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn test_sqlite_source_cache_invalidates_on_wal_change() {
         let cache_home = tempfile::TempDir::new().unwrap();
         let source_home = tempfile::TempDir::new().unwrap();
@@ -8752,6 +9196,18 @@ mod tests {
             openclaw_codex_rollout(OPENCLAW_CODEX_THREAD, "openclaw"),
         )
         .unwrap();
+        let fork_dir = client_scan_root(home, ClientId::Codex);
+        std::fs::create_dir_all(&fork_dir).unwrap();
+        let parent = openclaw_codex_rollout(OPENCLAW_CODEX_THREAD, "openclaw").replace(
+            r#""model":"gpt-5.2-codex""#,
+            r#""model":"gpt-5.2-codex","turn_id":"0192f3a4-5b6d-7d8e-9f01-23456789abcd""#,
+        );
+        let fork = serde_json::json!({
+            "type":"session_meta",
+            "payload":{"id":"0193f3a4-5b6c-7d8e-9f01-23456789abcd",
+                       "forked_from_id":OPENCLAW_CODEX_THREAD}
+        });
+        std::fs::write(fork_dir.join("fork.jsonl"), format!("{fork}\n{parent}")).unwrap();
         // Other files Codex keeps in its home are not usage in any format.
         std::fs::write(
             home.join(".openclaw/agents/main/agent/codex-home/history.jsonl"),
@@ -9076,6 +9532,134 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn recovered_codex_turn_uses_magpie_and_suppresses_only_its_openclaw_mirror() {
+        const TURN: &str = "0192f3a4-5b6d-7d8e-9f01-23456789abcd";
+        const OTHER_TURN: &str = "0192f3a4-5b6e-7d8e-9f01-23456789abcd";
+        let cache = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(cache.path());
+        let source_home = tempfile::tempdir().unwrap();
+        let home = source_home.path();
+        let sessions = client_scan_root(home, ClientId::Codex);
+        let ledger = home.join(".config/magpie/usage.jsonl");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ledger,
+            r#"{"response_id":"joined","agent":"codex","status":200,"req":"group/test","model":"gpt-5","provider":"openai"}"#,
+        )
+        .unwrap();
+
+        let entry = |kind, payload| {
+            serde_json::json!({
+                "timestamp": "2026-08-30T10:00:05Z", "type": kind, "payload": payload
+            })
+        };
+        let meta = entry(
+            "session_meta",
+            serde_json::json!({"id": OPENCLAW_CODEX_THREAD, "model_provider": "openai"}),
+        );
+        let child = entry(
+            "session_meta",
+            serde_json::json!({
+                "id": "0192f3a4-5b70-7d8e-9f01-23456789abcd",
+                "forked_from_id": OPENCLAW_CODEX_THREAD
+            }),
+        );
+        let context = entry(
+            "turn_context",
+            serde_json::json!({"model": "group/test", "turn_id": TURN}),
+        );
+        let usage = serde_json::json!({"input_tokens": 100, "output_tokens": 10});
+        let identity = entry(
+            "token_usage_record",
+            serde_json::json!({"response_id": "joined", "turn_id": TURN, "usage": usage}),
+        );
+        let count = entry(
+            "event_msg",
+            serde_json::json!({
+                "type":"token_count", "turn_id": TURN,
+                "info": {"total_token_usage": usage, "last_token_usage": usage}
+            }),
+        );
+        let fork = sessions.join("fork.jsonl");
+        use std::io::Write as _;
+        std::fs::write(&fork, format!("{child}\n{meta}\n{context}\n{identity}\n")).unwrap();
+
+        seed_openclaw_agent_db(
+            home,
+            "main",
+            "sess-codex",
+            Some("codex"),
+            &[
+                sessions::openclaw::test_fixtures::header_event("sess-codex"),
+                openclaw_codex_mirror_event(
+                    "mirror-1",
+                    OPENCLAW_CODEX_THREAD,
+                    TURN,
+                    1_756_548_005_000,
+                ),
+                openclaw_codex_mirror_event(
+                    "mirror-2",
+                    OPENCLAW_CODEX_THREAD,
+                    OTHER_TURN,
+                    1_756_548_006_000,
+                ),
+            ],
+        );
+        let data = pricing::models_dev::parse_dataset(
+            r#"{"openai":{"models":{"gpt-5":{"cost":{"input":2,"output":10}}}}}"#,
+        )
+        .unwrap();
+        let prices = pricing::PricingService::new_with_custom_and_models_dev(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            data,
+        );
+        let scan = |clients: &[String]| {
+            parse_all_messages_with_pricing_with_env_strategy(
+                home.to_str().unwrap(),
+                clients,
+                Some(&prices),
+                false,
+                &scanner::ScannerSettings::default(),
+            )
+        };
+        let both = ["codex".into(), "openclaw".into()];
+        let before = scan(&both);
+        assert_eq!(before.len(), 2);
+        assert!(before.iter().all(|row| row.client == "openclaw"));
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&fork)
+            .unwrap();
+        writeln!(file, "{count}").unwrap();
+        let check = || {
+            let rows = scan(&both);
+            assert_eq!(rows.len(), 2);
+            let row = rows.iter().find(|row| row.client == "codex").unwrap();
+            assert_eq!(row.model_id, "gpt-5");
+            assert_eq!(row.tokens.total(), 110);
+            assert_eq!(row.route.as_ref().unwrap().requested, "group/test");
+            assert!((row.cost - 0.0003).abs() < 1e-10);
+        };
+        check();
+        check();
+        assert_eq!(scan(&["openclaw".into()]).len(), 2);
+
+        std::fs::write(
+            sessions.join(format!(
+                "rollout-2026-08-30T10-00-00-{OPENCLAW_CODEX_THREAD}.jsonl"
+            )),
+            format!("{meta}\n{context}\n{identity}\n{count}\n"),
+        )
+        .unwrap();
+        check();
     }
 
     /// missuo/tokens#109: Codex compresses older rollouts in place to
@@ -9614,6 +10198,18 @@ mod tests {
         let headless = home.join("headless");
         write_exec_capture(&headless.join("codex"), "codex-a.jsonl");
         write_exec_capture(&headless.join("codex"), "codex-b.jsonl");
+        for name in ["codex-a.jsonl", "codex-b.jsonl"] {
+            use std::io::Write as _;
+            let mut capture = std::fs::OpenOptions::new()
+                .append(true)
+                .open(headless.join("codex").join(name))
+                .unwrap();
+            writeln!(
+                capture,
+                r#"{{"type":"thread.started","thread_id":"a-different-thread"}}"#
+            )
+            .unwrap();
+        }
 
         let mut env = crate::paths::test_env::EnvGuard::capture(&[
             "CODEX_HOME",
@@ -9624,9 +10220,40 @@ mod tests {
         env.set("TOKENS_HEADLESS_DIR", &headless);
         env.remove("TOKENS_EXTRA_DIRS");
 
-        // Captures only: the two copies are one run.
-        std::fs::create_dir_all(&codex_home).unwrap();
-        assert_eq!(codex_totals(home), 20_831);
+        // Captures and replay: the copies and the fork cover the same usage.
+        let sessions = codex_home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let meta = serde_json::json!({
+            "type": "session_meta", "payload": {"id":"child", "forked_from_id":EXEC_THREAD}
+        });
+        let usage = serde_json::json!({
+            "input_tokens":20826,"cached_input_tokens":12928,"output_tokens":5
+        });
+        let count = serde_json::json!({
+            "timestamp": "2026-09-17T15:41:02.807Z", "type": "event_msg",
+            "payload": {"type":"token_count","info":{"total_token_usage":usage,"last_token_usage":usage}}
+        });
+        std::fs::write(sessions.join("fork.jsonl"), format!("{meta}\n{count}\n")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(codex_totals(home), 20_831);
+        }
+
+        let other_home = home.join(".openclaw/agents/main/agent/codex-home/sessions");
+        std::fs::create_dir_all(&other_home).unwrap();
+        std::fs::write(
+            other_home.join(format!("rollout-2026-09-17T08-40-55-{EXEC_THREAD}.jsonl")),
+            "",
+        )
+        .unwrap();
+        let both = parse_all_messages_with_pricing_with_cache_policy(
+            home.to_str().unwrap(),
+            &["codex".to_string(), "openclaw".to_string()],
+            None,
+            true,
+            &scanner::ScannerSettings::default(),
+            SourceCachePolicy::Persistent,
+        );
+        assert_eq!(both.iter().map(|m| m.tokens.total()).sum::<i64>(), 20_831);
 
         // With the rollout, the rollout is the record and the captures yield.
         write_exec_rollout(&codex_home);
@@ -10590,19 +11217,94 @@ mod tests {
                 None,
             );
 
-            // Parent contributes its two turns. The two forks each replay the
-            // parent history (skipped) and then emit one own turn that lands on
-            // the identical cumulative total (140/14). Sibling forks sharing a
-            // cumulative total is the signature of a replayed row, so the
-            // fork-parent-scoped dedup key collapses them into one. Real fork
-            // fan-out replays the same upstream totals into 10-100+ siblings;
-            // two distinct turns reaching a byte-identical cumulative vector by
-            // chance does not happen in practice because the cumulative encodes
-            // each fork's divergent context size.
-            assert_eq!(messages.len(), 3);
-            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 140);
-            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 14);
+            // Both children announce distinct live turns after replay. Their
+            // identical counters do not make those turns the same event.
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 150);
+            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 15);
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_orphan_forks_reconcile_siblings_nested_archives_and_restored_parent() {
+        let cache_home = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = tempfile::tempdir().unwrap();
+        write_codex_parent_replay_fixture(home.path());
+        let dir = home.path().join(".codex/sessions");
+        let parent = dir.join("parent.jsonl");
+        let original = std::fs::read(&parent).unwrap();
+        std::fs::remove_file(&parent).unwrap();
+
+        // A grandchild carries the complete replay plus its parent's live turn.
+        let replay = std::fs::read_to_string(dir.join("child-a.jsonl"))
+            .unwrap()
+            .replace("21:00:00Z", "23:00:00Z");
+        let nested = format!(
+            r#"{{"type":"session_meta","payload":{{"id":"019e5c05-0000-7000-8000-000000000001","forked_from_id":"019e5c03-1e99-7000-8000-000000000001"}}}}
+{replay}{{"type":"turn_context","payload":{{"turn_id":"019e5c06-0000-7000-8000-000000000001","model":"gpt-5.5"}}}}
+{{"timestamp":"2026-05-24T23:01:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":160,"output_tokens":16}},"last_token_usage":{{"input_tokens":20,"output_tokens":2}}}}}}}}
+"#
+        );
+        std::fs::write(
+            dir.join("nested.jsonl.zst"),
+            zstd::stream::encode_all(nested.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        let check = |expected_time: &str| {
+            let messages = parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(),
+                &["codex".into()],
+                None,
+            );
+            assert_eq!(messages.len(), 5);
+            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 170);
+            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 17);
+            let first = messages.iter().find(|m| m.tokens.input == 100).unwrap();
+            assert_eq!(
+                first.timestamp,
+                chrono::DateTime::parse_from_rfc3339(expected_time)
+                    .unwrap()
+                    .timestamp_millis()
+            );
+            assert_eq!(first.model_id, "gpt-5.5");
+        };
+        check("2026-05-24T21:00:00Z");
+        check("2026-05-24T21:00:00Z");
+        std::fs::write(&parent, original).unwrap();
+        check("2026-05-24T20:00:01Z");
+        // Embedded thread metadata and turn ids distinguish the grandparent's
+        // prefix even if the middle generation is also gone.
+        std::fs::remove_file(dir.join("child-a.jsonl")).unwrap();
+        check("2026-05-24T20:00:01Z");
+        std::fs::remove_file(parent).unwrap();
+        check("2026-05-24T22:00:00Z");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_orphan_prefers_replayed_increments_over_summary_and_skips_undated_rows() {
+        let cache_home = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = tempfile::tempdir().unwrap();
+        write_codex_forked_history_fixture(home.path());
+        let dir = home.path().join(".codex/sessions");
+        std::fs::remove_file(dir.join("parent.jsonl")).unwrap();
+        std::fs::write(dir.join("undated.jsonl"), concat!(
+            r#"{"type":"session_meta","payload":{"id":"child","forked_from_id":"absent"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20},"last_token_usage":{"input_tokens":20}}}}"#, "\n",
+            r#"{"timestamp":"2026-05-24T23:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30}}}}"#, "\n",
+        )).unwrap();
+        let messages =
+            parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["codex".into()], None);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 88);
+        assert_eq!(
+            messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(),
+            22
+        );
+        assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 33);
     }
 
     fn write_codex_twin_token_count_fixture(source_home: &std::path::Path) {
@@ -10733,18 +11435,9 @@ mod tests {
             "the forked copy of `a1` must not be counted a second time",
         );
         assert_eq!(messages[0].client, "commandcode");
-        assert_eq!(
-            messages.iter().map(|m| m.tokens.input).sum::<i64>(),
-            95,
-        );
-        assert_eq!(
-            messages.iter().map(|m| m.tokens.output).sum::<i64>(),
-            10,
-        );
-        assert_eq!(
-            messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(),
-            5,
-        );
+        assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 95,);
+        assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 10,);
+        assert_eq!(messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(), 5,);
     }
 
     // local-client-usage.feature: Lody 中重复的 Codex 用量仍保留原生来源
@@ -10865,7 +11558,9 @@ mod tests {
         };
         let unresolved = scan();
         assert_eq!(unresolved.len(), 5);
-        assert!(unresolved.iter().all(|m| m.cost == 0.0 && m.route.is_none()));
+        assert!(unresolved
+            .iter()
+            .all(|m| m.cost == 0.0 && m.route.is_none()));
         let ledger = home.path().join(".config/magpie/usage.jsonl");
         std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
         let first = r#"{"agent":"codex","status":200,"response_id":"first","req":"group/auto-gpt-5","provider":"openai","model":"alias","served":"gpt-5","tier_served":"priority"}"#;
@@ -10890,10 +11585,31 @@ mod tests {
             .all(|m| m.model_id == "group/auto-gpt-5" && m.cost == 0.0));
         let (priced, zeroed, _, _) = prepare_submission_pricing(messages.clone(), Some(&prices));
         assert_eq!((priced.len(), zeroed.len()), (2, 3));
+        let graph = build_graph_from_messages(
+            messages.clone(),
+            Some(&prices),
+            GraphPricingRequirement::Lenient,
+            std::time::Instant::now(),
+            &crate::BucketTimezone::Local,
+        )
+        .unwrap();
+        assert_eq!(graph.unpriced_submission_usage.len(), 1);
+        assert_eq!(
+            graph.unpriced_submission_usage[0].model_id,
+            "group/auto-gpt-5"
+        );
+        assert_eq!(graph.unpriced_submission_usage[0].total_tokens, 330);
+        assert!((graph.summary.total_cost - 0.00073).abs() < 1e-10);
         let days = crate::aggregator::aggregate_by_date(messages);
         assert_eq!(days[0].totals.tokens, 550);
-        assert_eq!(days[0].clients.iter()
-            .filter(|client| client.routes.contains("group/auto-gpt-5")).count(), 2);
+        assert_eq!(
+            days[0]
+                .clients
+                .iter()
+                .filter(|client| client.routes.contains("group/auto-gpt-5"))
+                .count(),
+            2
+        );
 
         std::fs::write(
             &ledger,
@@ -10907,6 +11623,18 @@ mod tests {
         assert_eq!(ambiguous[0].model_id, "group/auto-gpt-5");
         assert_eq!(ambiguous[1].model_id, "gpt-5-mini");
         assert_eq!(ambiguous[1].cost, 0.0);
+        let graph = build_graph_from_messages(
+            ambiguous.clone(),
+            Some(&prices),
+            GraphPricingRequirement::Lenient,
+            std::time::Instant::now(),
+            &crate::BucketTimezone::Local,
+        )
+        .unwrap();
+        assert!(graph.unpriced_submission_usage.iter().any(|usage| {
+            usage.model_id == "gpt-5-mini"
+                && usage.reason == super::MISSING_SERVICE_TIER_PRICING_REASON
+        }));
         assert!(prepare_submission_pricing(ambiguous, Some(&prices))
             .0
             .is_empty());
@@ -10932,7 +11660,10 @@ mod tests {
 
         // Retain prior response evidence when appending to a cached rollout.
         let rollout = dir.join("session.jsonl");
-        let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
         use std::io::Write;
         writeln!(file, "{}", concat!(
             r#"{"type":"token_usage_record","payload":{"response_id":"sixth","usage":{"input_tokens":100,"output_tokens":10}}}"#,
@@ -10946,12 +11677,19 @@ mod tests {
         assert_eq!(appended[0].model_id, "gpt-5");
         assert_eq!(appended[5].model_id, "gpt-5-mini");
         assert_eq!(
-            scan().iter().map(|m| (&m.model_id, m.cost)).collect::<Vec<_>>(),
-            appended.iter().map(|m| (&m.model_id, m.cost)).collect::<Vec<_>>()
+            scan()
+                .iter()
+                .map(|m| (&m.model_id, m.cost))
+                .collect::<Vec<_>>(),
+            appended
+                .iter()
+                .map(|m| (&m.model_id, m.cost))
+                .collect::<Vec<_>>()
         );
         std::fs::remove_file(&ledger).unwrap();
-        assert!(scan().iter().all(|m| m.model_id == "group/auto-gpt-5" && m.cost == 0.0));
-
+        assert!(scan()
+            .iter()
+            .all(|m| m.model_id == "group/auto-gpt-5" && m.cost == 0.0));
     }
 
     // See “Codex 不跨有冲突的轮次关联响应” in local-client-usage.feature.
@@ -10973,7 +11711,10 @@ mod tests {
             (Some("a"), None, Some("b"), false),
             (Some("a"), Some("a"), Some("a"), true),
             (None, None, None, true),
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             use std::io::Write;
             let rollout = dir.join("session.jsonl");
             let record = format!("response-{index}");
@@ -10985,24 +11726,39 @@ mod tests {
             };
             let context = append("turn_context", serde_json::json!({"model": route}), current);
             let usage = serde_json::json!({"input_tokens": 100, "output_tokens": 10});
-            let identity = append("token_usage_record", serde_json::json!({
-                "response_id": record, "usage": usage
-            }), recorded);
+            let identity = append(
+                "token_usage_record",
+                serde_json::json!({
+                    "response_id": record, "usage": usage
+                }),
+                recorded,
+            );
             std::fs::write(&rollout, format!("{context}\n{identity}\n")).unwrap();
             let entry = serde_json::json!({
                 "response_id": record, "agent": "codex", "status": 200,
                 "req": route, "model": "gpt-5", "provider": "openai"
             });
             std::fs::write(&ledger, format!("{entry}\n")).unwrap();
-            let scan = || parse_all_messages_with_pricing(
-                home.path().to_str().unwrap(), &["codex".into()], None,
-            );
+            let scan = || {
+                parse_all_messages_with_pricing(
+                    home.path().to_str().unwrap(),
+                    &["codex".into()],
+                    None,
+                )
+            };
             assert!(scan().is_empty());
-            let count = append("event_msg", serde_json::json!({
-                "type": "token_count",
-                "info": {"total_token_usage": usage, "last_token_usage": usage}
-            }), counted);
-            let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+            let count = append(
+                "event_msg",
+                serde_json::json!({
+                    "type": "token_count",
+                    "info": {"total_token_usage": usage, "last_token_usage": usage}
+                }),
+                counted,
+            );
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&rollout)
+                .unwrap();
             writeln!(file, "{count}").unwrap();
             for messages in [scan(), scan()] {
                 assert_eq!(messages.len(), 1);
@@ -11514,10 +12270,10 @@ mod tests {
         let _cache_env = redirect_cache_home(temp_home.path());
         {
             let cursor_cache_dir = std::path::PathBuf::from(
-            ClientId::Cursor
-                .data()
-                .resolve_path_with_env_strategy(&source_home.path().to_string_lossy(), false),
-        );
+                ClientId::Cursor
+                    .data()
+                    .resolve_path_with_env_strategy(&source_home.path().to_string_lossy(), false),
+            );
             std::fs::create_dir_all(&cursor_cache_dir).unwrap();
 
             let csv = r#"Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost
@@ -14752,7 +15508,9 @@ mod tests {
         );
         std::fs::write(amp_dir.join("T-thread-amp-gap.json"), thread).unwrap();
 
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         let messages = runtime
             .block_on(super::parse_local_unified_messages_with_pricing_uncached(
                 LocalParseOptions {
@@ -14854,7 +15612,11 @@ mod tests {
             std::fs::write(root.join(format!("{name}.json")), thread.to_string()).unwrap();
         }
         std::fs::write(synced.join("T-broken.json"), b"{").unwrap();
-        std::fs::write(synced.join("T-empty.json"), br#"{"id":"T-empty","messages":[]}"#).unwrap();
+        std::fs::write(
+            synced.join("T-empty.json"),
+            br#"{"id":"T-empty","messages":[]}"#,
+        )
+        .unwrap();
         std::fs::write(
             synced.join("T-model-only.json"),
             br#"{
@@ -14921,7 +15683,9 @@ mod tests {
         };
 
         // The reporting lane must make the same choices on cold and warm scans.
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         for _ in 0..2 {
             let unified = runtime
                 .block_on(super::parse_local_unified_messages_with_pricing(
@@ -15000,7 +15764,9 @@ mod tests {
             ..Default::default()
         };
 
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
         for _ in 0..2 {
             let unified = runtime
                 .block_on(super::parse_local_unified_messages_with_pricing(
