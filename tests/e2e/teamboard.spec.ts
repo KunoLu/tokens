@@ -24,6 +24,26 @@ test("未登录访问 /teamboard: 引导空态 + 保留筛选器，无成员列�
   await expect(page.locator("#main-content tbody tr")).toHaveCount(0);
 });
 
+test("两个榜单都可切换年度，团队榜不提供 Yesterday", async ({ page }) => {
+  for (const path of ["/leaderboard", "/teamboard"]) {
+    await page.goto(path);
+    const periodGroup = page.getByRole("group", { name: "Period" });
+    const expected = ["All time", "Today", "Week", "Month", "Last month", "Year", "Last year"];
+    if (path === "/leaderboard") expected.splice(2, 0, "Yesterday");
+    await expect(periodGroup.getByRole("button")).toHaveText(expected);
+    const defaultPeriod = path === "/teamboard" ? "All time" : "Today";
+    await expect(periodGroup.getByRole("button", { name: defaultPeriod, exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    for (const [label, period] of [["Year", "year"], ["Last year", "last-year"]] as const) {
+      await periodGroup.getByRole("button", { name: label, exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`[?&]period=${period}(?:&|$)`));
+      await page.reload();
+      await expect(periodGroup.getByRole("button", { name: label, exact: true }))
+        .toHaveAttribute("aria-pressed", "true");
+    }
+  }
+});
+
 test.describe("私有团队可见性 (D-2)", () => {
   const runId = Date.now().toString(36);
   const admin = fixtureUser(runId, "a");
@@ -71,14 +91,14 @@ test.describe("私有团队可见性 (D-2)", () => {
         page.getByRole("columnheader", { name: "Group" })
       ).toBeVisible();
     });
-    await test.step("FR-2: Period 五选一 / Sort by / 搜索 chrome 可见", async () => {
+    await test.step("FR-2: Period / Sort by / 搜索控件可用", async () => {
       // The member table is already rendered (own team is the default
       // selection), so the FR-2 controls sit above it. Pagination is the
       // Leaderboard's: hidden until there is a second page, so a one-member
       // team does not grow Previous/Next.
       const periodGroup = page.getByRole("group", { name: "Period" });
       await expect(periodGroup).toBeVisible();
-      for (const label of ["All time", "Today", "Week", "Month", "Last month"]) {
+      for (const label of ["All time", "Today", "Week", "Month", "Last month", "Year", "Last year"]) {
         await expect(
           periodGroup.getByRole("button", { name: label, exact: true })
         ).toBeVisible();

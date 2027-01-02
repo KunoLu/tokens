@@ -85,8 +85,8 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
-test("registers all 67 web clients while retaining historical source metadata", () => {
-  expect(SUPPORTED_CLIENTS).toHaveLength(67);
+test("registers all 69 web clients while retaining historical source metadata", () => {
+  expect(SUPPORTED_CLIENTS).toHaveLength(69);
   for (const client of ["mizar", "freehand", "vibe"] as const) {
     expect(SUPPORTED_CLIENTS).toContain(client);
     expect(validateSubmission(submissionAt(client, 1)).valid).toBe(true);
@@ -108,6 +108,8 @@ test.each([
   ["raycast-agents", "Raycast Agents", "/clients/client-raycast-agents.png"],
   ["alma", "Alma", "/clients/client-generic.svg"],
   ["new-api", "New API", "/clients/client-generic.svg"],
+  ["zhanlu", "湛卢", "/clients/client-zhanlu.png"],
+  ["ada", "Ada", "/clients/client-ada.svg"],
 ] as const)("lists %s with its deployment-served icon", (client, name, logo) => {
   expect(SUPPORTED_CLIENTS).toContain(client);
   expect(SOURCE_DISPLAY_NAMES[client]).toBe(name);
@@ -122,7 +124,7 @@ describe("per-client parser revision caps", () => {
     expect(maxSupportedParserRevision("hermes")).toBe(2);
     expect(maxSupportedParserRevision("amp")).toBe(2);
     expect(maxSupportedParserRevision("antigravity")).toBe(2);
-    expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity-cli")).toBe(3);
     // missuo/tokens#152: OpenCode claude-agent rows yield to Claude transcripts.
     expect(maxSupportedParserRevision("opencode")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
@@ -140,7 +142,7 @@ describe("per-client parser revision caps", () => {
     ["hermes", 2],
     ["amp", 2],
     ["antigravity", 2],
-    ["antigravity-cli", 2],
+    ["antigravity-cli", 3],
     ["opencode", 2],
     ["qoder", 1],
     ["kwwk", 1],
@@ -149,6 +151,8 @@ describe("per-client parser revision caps", () => {
     ["raycast-agents", 1],
     ["alma", 1],
     ["new-api", 1],
+    ["zhanlu", 1],
+    ["ada", 1],
     ["artex", 1],
     ["factory-cloud", 1],
     ["devin-cloud", 1],
@@ -161,6 +165,20 @@ describe("per-client parser revision caps", () => {
       expect(rejected).toContain(`${client} parserRevision must be at most ${cap}`);
     });
   }
+
+  test("Antigravity CLI revision 3 corrects inflated totals and rejects an older replay", () => {
+    const client = "antigravity-cli";
+    const revision = maxSupportedParserRevision(client);
+    const updatedClients = new Set([client]);
+    const original = { [client]: breakdownAt(2, 220) };
+    const { merged } = mergeClientBreakdownsWithRegressionGuard(
+      original, { [client]: breakdownAt(revision, 150) }, updatedClients
+    );
+    expect(merged[client].tokens).toBe(150);
+    expect(merged[client].provenance?.schemaVersion).toBe(3);
+    const replay = mergeClientBreakdownsWithRegressionGuard(merged, original, updatedClients);
+    expect(replay.merged[client].tokens).toBe(150);
+  });
 
   for (const client of [
     "devin-cli",

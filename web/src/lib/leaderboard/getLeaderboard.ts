@@ -174,6 +174,14 @@ export function getPeriodDateRange(
     };
   }
 
+  if (period === "year" || period === "last-year") {
+    const year = now.getUTCFullYear() - (period === "last-year" ? 1 : 0);
+    return {
+      start: `${year}-01-01`,
+      end: period === "year" ? toUtcDateString(end) : `${year}-12-31`,
+    };
+  }
+
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   return {
     start: toUtcDateString(start),
@@ -676,8 +684,14 @@ export const MAX_PAGE = 500;
 export function periodCacheKey(
   period: Exclude<Period, "all">,
   customFrom?: string,
-  customTo?: string
+  customTo?: string,
+  now?: Date
 ): string {
+  if (period === "year" || period === "last-year") {
+    // Don't reuse a cached ranking for a different calendar year after UTC New Year.
+    const year = (now ?? new Date()).getUTCFullYear() - (period === "last-year" ? 1 : 0);
+    return `${period}:${year}`;
+  }
   return period === "custom"
     ? `custom:${customFrom}:${customTo}`
     : period === "today" || period === "yesterday"
@@ -746,11 +760,8 @@ export function getLeaderboardData(
     );
   }
 
-  const cacheKey = period === "custom"
-    ? `leaderboard:custom:${customFrom}:${customTo}:${page}:${limit}:${sortBy}:${search}`
-    : period === "today" || period === "yesterday"
-    ? `leaderboard:${period}:${customFrom ?? ""}:${page}:${limit}:${sortBy}:${search}`
-    : `leaderboard:${period}:${page}:${limit}:${sortBy}:${search}`;
+  const periodKey = period === "all" ? period : periodCacheKey(period, customFrom, customTo);
+  const cacheKey = `leaderboard:${periodKey}:${page}:${limit}:${sortBy}:${search}`;
 
   return unstable_cache(
     () => fetchLeaderboardData(period, page, limit, sortBy, search, customFrom, customTo),

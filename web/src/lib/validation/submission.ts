@@ -64,7 +64,8 @@ const MAX_SUPPORTED_PROVENANCE_SCHEMA_VERSION_BY_CLIENT: Readonly<Record<string,
   hermes: 2,
   amp: 2,
   antigravity: MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
-  "antigravity-cli": MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
+  // CLI forks can duplicate response IDs across databases; revision 3 corrects those totals.
+  "antigravity-cli": 3,
   opencode: MAX_SUPPORTED_OPENCODE_PROVENANCE_SCHEMA_VERSION,
 };
 const MAX_SUPPORTED_ANY_PROVENANCE_SCHEMA_VERSION = Math.max(

@@ -2,10 +2,9 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { getTeamboard, getTeamboardTeams } from "@/lib/teamboard/getTeamboard";
 import { teamErrorResponse } from "@/lib/teams/http";
-import type { Period, SortBy } from "@/lib/leaderboard/types";
+import { VALID_PERIODS, type Period, type SortBy } from "@/lib/leaderboard/types";
 import { isValidDateString, parseCustomDateRange } from "@/lib/leaderboard/dateRange";
 
-const VALID_PERIODS: Period[] = ["all", "month", "last-month", "week", "today", "custom"];
 const VALID_SORT_BY: SortBy[] = ["tokens", "cost"];
 
 /**
@@ -40,7 +39,7 @@ export async function GET(request: Request) {
     ];
 
     const periodParam = searchParams.get("period") || "all";
-    let period: Period = VALID_PERIODS.includes(periodParam as Period)
+    let period: Period = periodParam !== "yesterday" && VALID_PERIODS.includes(periodParam as Period)
       ? (periodParam as Period)
       : "all";
 
