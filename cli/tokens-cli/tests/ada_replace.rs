@@ -9,7 +9,7 @@ use std::{
 };
 
 #[test]
-fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
+fn ada_replacement_requires_a_complete_scan_and_an_in_window_contribution() {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().join("home");
     let config = fixture.path().join("config");
@@ -64,13 +64,12 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
         }
         cmd.output().unwrap()
     };
-    let assert_refused = || {
+    let assert_refused = |expected| {
         let result = preview(true);
-        assert!(!result.status.success());
-        assert!(
-            String::from_utf8_lossy(&result.stderr).contains("complete scan of the Ada database")
-        );
-        assert!(result.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "unexpected success: {stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(result.stdout.is_empty(), "refusal must not emit a payload");
     };
     let assert_preview = |replace| {
         let result = preview(replace);
@@ -81,7 +80,8 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
         );
         serde_json::from_slice::<Value>(&result.stdout).unwrap()
     };
-    assert_refused();
+    let incomplete = "complete scan of the Ada database";
+    assert_refused(incomplete);
 
     let conn = Connection::open(&database).unwrap();
     conn.execute_batch(r#"
@@ -90,9 +90,11 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
         INSERT INTO events VALUES
           ('main',1756548001000000000,'assistant',10,5,
            '{"message_id":"call-1","model":"gpt-5","src":"openai|openai/gpt-5","usage":{"cost_usd":0.01}}'),
-          ('broken',1756548002000000000,'assistant',9,4,'malformed');
+          ('broken',1756548002000000000,'assistant',9,4,'malformed'),
+          ('retained',1756634401000000000,'assistant',14,6,
+           '{"message_id":"call-3","model":"gpt-5","src":"openai|openai/gpt-5","usage":{"cost_usd":0.01}}');
     "#).unwrap();
-    assert_refused();
+    assert_refused(incomplete);
     for timestamp in [Some(0_i64), Some(-1), None] {
         conn.execute(
             r#"UPDATE events SET ts_ns = ?1, payload = '{"message_id":"call-2","model":"gpt-5"}'
@@ -100,12 +102,13 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
             [timestamp],
         )
         .unwrap();
-        assert_refused();
+        assert_refused(incomplete);
     }
     let payload = assert_preview(false);
+    assert_eq!(payload["contributions"][0]["date"], json!("2025-08-30"));
     assert_eq!(payload["contributions"][0]["totals"]["tokens"], json!(15));
     conn.execute_batch(
-        r#"DELETE FROM events;
+        r#"DELETE FROM events WHERE session_id != 'retained';
            INSERT INTO events VALUES
              ('mock-model',NULL,'assistant',9,4,'{"model":"mock"}'),
              ('mock-provider',0,'model_usage',9,4,'{"src":"protocol|mock/test"}'),
@@ -115,7 +118,11 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
     .unwrap();
 
     let payload = assert_preview(true);
-    assert_eq!(payload["contributions"], json!([]));
+    let contributions = payload["contributions"].as_array().unwrap();
+    assert_eq!(contributions.len(), 1);
+    assert_eq!(contributions[0]["date"], json!("2025-08-31"));
+    assert_eq!(contributions[0]["totals"]["tokens"], json!(20));
+    assert_eq!(contributions[0]["clients"][0]["client"], json!("ada"));
     assert_eq!(
         payload["clientManifest"]["clients"],
         json!([{
@@ -124,6 +131,10 @@ fn ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window() {
             }
         }])
     );
+    conn.execute("DELETE FROM events WHERE session_id = 'retained'", [])
+        .unwrap();
+    assert_refused("found no ada contributions in 2025-08-30 to 2025-08-31; refusing an unanchored replacement");
+
     proxy.set_nonblocking(true).unwrap();
     assert_eq!(
         proxy.accept().unwrap_err().kind(),

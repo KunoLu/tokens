@@ -233,12 +233,18 @@ Feature: CLI 按客户端来源与消息日期统计本地用量
     When CLI 同时扫描这两个数据库
     Then 重复用量只计一次，并归入 Zhanlu
 
-  # Trace: ada_counts_calls_once_and_rescans_after_cleanup; ada_replacement_needs_an_intact_database_but_can_clear_a_cleaned_window
-  Scenario: Ada 活动数据库清理后可重新计算覆盖范围
+  # Trace: ada_counts_calls_once_and_rescans_after_cleanup
+  Scenario: Ada 清理活动数据库后重新汇总用量
     Given Ada 本地数据库的会话与辅助记录含有重叠用量
-    When CLI 汇总用量，再在 Ada 完成清理后预览覆盖提交
-    Then 同一消息只计一次，已清理的完整窗口可以被覆盖
-    But 缺失或不能完整读取的数据库不能用于覆盖历史
+    When CLI 汇总用量，再在 Ada 完成清理后重新汇总
+    Then 同一消息只计一次，已清理记录不再计入用量
+
+  # Trace: ada_replacement_requires_a_complete_scan_and_an_in_window_contribution
+  Scenario: Ada 仅在完整扫描且窗口仍有用量时覆盖历史
+    Given Ada 本地数据库可以完整读取，且目标窗口内仍有至少一条 Ada 用量
+    When 用户预览 Ada 覆盖提交
+    Then 预览包含保留的用量，并标记清除窗口内没有用量的日期
+    But 如果数据库缺失或不能完整读取，或者窗口内没有 Ada 用量，CLI 在本地拒绝且不输出提交数据
 
   # Trace: later_page_error_cancels_an_earlier_inflight_page; availability_after_a_page_is_not_an_idle_sync
   Scenario: Cursor 不发布分页不完整的计费窗口

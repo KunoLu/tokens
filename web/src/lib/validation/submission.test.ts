@@ -6,7 +6,9 @@ import {
   validateSubmission,
 } from "./submission";
 import {
+  aggregateIncomingClientBreakdowns,
   applyAuthoritativeClientCoverage,
+  clientContributionToBreakdownData,
   mergeClientBreakdownsWithRegressionGuard,
   type ClientBreakdownData,
 } from "../db/helpers";
@@ -282,6 +284,99 @@ describe("MCP server names opt-in (#121)", () => {
   test("a non-boolean opt-in signal is rejected", () => {
     expect(validateSubmission(submission({ mcpServersOptIn: "yes" })).valid).toBe(false);
   });
+});
+
+const adaReplacement = {
+  client: "ada",
+  parserRevision: 1,
+  coverage: {
+    mode: "full",
+    start: "2026-09-30",
+    end: "2026-10-01",
+    missingData: "tombstone",
+  },
+};
+
+test("Ada anchored replacement lowers usage and tombstones only missing dates in coverage", () => {
+  const payload = submissionAt("ada", 1, 20);
+  const validation = validateSubmission({
+    ...payload,
+    clientManifest: { schemaVersion: 1, clients: [adaReplacement] },
+  });
+  const entry = validation.data?.clientManifest?.clients[0];
+  if (!validation.valid || !validation.data || !entry?.coverage) {
+    throw new Error(`Expected valid Ada replacement: ${validation.errors.join("; ")}`);
+  }
+
+  const [day] = validation.data.contributions;
+  const [contribution] = day.clients;
+  const corrected = aggregateIncomingClientBreakdowns([{
+    client: contribution.client,
+    modelId: contribution.modelId,
+    breakdown: clientContributionToBreakdownData(contribution),
+    provenance: contribution.provenance,
+  }]);
+  const stored = { ada: breakdownAt(1, 300), codex: breakdownAt(1, 40) };
+  const coverages = [{ client: entry.client, parserRevision: entry.parserRevision, ...entry.coverage }];
+  const mergeDate = (date: string, incoming: Record<string, ClientBreakdownData>) => {
+    const { mergeBase, tombstonedClients } =
+      applyAuthoritativeClientCoverage(stored, incoming, date, coverages);
+    const { merged } =
+      mergeClientBreakdownsWithRegressionGuard(mergeBase, incoming, new Set(Object.keys(incoming)));
+    return { merged, tombstonedClients };
+  };
+
+  const anchored = mergeDate(day.date, corrected);
+  expect(anchored.merged.ada.tokens).toBe(120);
+  expect(anchored.merged.codex).toEqual(stored.codex);
+  expect(anchored.tombstonedClients).toEqual([]);
+
+  expect(mergeDate("2026-09-30", {})).toEqual({
+    merged: { codex: stored.codex },
+    tombstonedClients: ["ada"],
+  });
+  for (const date of ["2026-09-29", "2026-10-02"]) {
+    expect(mergeDate(date, {})).toEqual({ merged: stored, tombstonedClients: [] });
+  }
+});
+
+test("Ada full coverage requires a contribution when the entire payload is empty", () => {
+  const payload = submissionAt("ada", 1);
+  const validation = validateSubmission({
+    ...payload,
+    summary: {
+      totalTokens: 0,
+      totalCost: 0,
+      totalDays: 0,
+      activeDays: 0,
+      averagePerDay: 0,
+      maxCostInSingleDay: 0,
+      clients: [],
+      models: [],
+    },
+    years: [],
+    contributions: [],
+    clientManifest: { schemaVersion: 1, clients: [adaReplacement] },
+  });
+  expect(validation.valid).toBe(false);
+  expect(validation.errors).toEqual([
+    "clientManifest.clients.0.coverage: full coverage for ada requires at least one submitted contribution",
+  ]);
+});
+
+test("Codex contributions cannot anchor Ada full coverage", () => {
+  const payload = submissionAt("codex", 1);
+  const validation = validateSubmission({
+    ...payload,
+    clientManifest: {
+      ...payload.clientManifest,
+      clients: [...payload.clientManifest.clients, adaReplacement],
+    },
+  });
+  expect(validation.valid).toBe(false);
+  expect(validation.errors).toEqual([
+    "clientManifest.clients.1.coverage: full coverage for ada requires at least one submitted contribution",
+  ]);
 });
 
 test("Codex correction honors scoped replacement without disabling same-device protection", () => {

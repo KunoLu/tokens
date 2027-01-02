@@ -3286,11 +3286,8 @@ fn run_submit_command(
 
     if let Some(replacement) = replacement.as_ref() {
         for client in &replacement.clients {
-            if client == "ada" {
-                if !graph_result.ada_scan_complete {
-                    anyhow::bail!(t!("cli.submit.replaceAdaIncomplete"));
-                }
-                continue;
+            if client == "ada" && !graph_result.ada_scan_complete {
+                anyhow::bail!(t!("cli.submit.replaceAdaIncomplete"));
             }
             let has_contribution = graph_result
                 .contributions
@@ -3304,16 +3301,6 @@ fn run_submit_command(
                     end = replacement.end
                 )));
             }
-        }
-        if graph_result.contributions.is_empty() {
-            graph_result
-                .meta
-                .date_range_start
-                .clone_from(&replacement.start);
-            graph_result
-                .meta
-                .date_range_end
-                .clone_from(&replacement.end);
         }
     }
 
@@ -3368,10 +3355,7 @@ fn run_submit_command(
         .bright_black()
     );
 
-    let cleaned_ada_window = replacement
-        .as_ref()
-        .is_some_and(|coverage| matches!(coverage.clients.as_slice(), [client] if client == "ada"));
-    if graph_result.summary.total_tokens == 0 && !cleaned_ada_window {
+    if graph_result.summary.total_tokens == 0 {
         say!();
         say!("{}", t!("cli.submit.noData").yellow());
         if claude_selected {
