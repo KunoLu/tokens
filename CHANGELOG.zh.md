@@ -4,6 +4,28 @@
 
 本文件只记录本仓库发布的 tag。版本线是 `1.x`。`v27.x` 属于上游 `missuo/tokens`，不是本 fork 的发布版本。
 
+## [1.1.4] - 2027-01-02
+
+### 新增
+
+- 扫描湛卢（Zhanlu）的 SQLite 数据库，作为独立本地客户端计量，站点目录和提交均支持湛卢。
+- 扫描 Ada 已保存的模型调用，按消息 ID 对分支和克隆去重，站点接受 Ada 提交。清理后可用完整的本地 Ada 数据库纠正指定日期范围，但范围内须至少保留一条 Ada 用量记录。
+- `tokens amp sync --days`（1–365）使用账户日模型汇总核对 Amp 线程导出。本仓 CLI 的全新配置仍需明确同意才会自动刷新，不缓存提示词或标题，云端线程和日汇总不用于 `--replace`。
+- 排行榜和团队榜增加按 UTC 的「今年」与「去年」筛选，同步支持对应 API 周期，并按目标年份区分缓存。
+- 模型缺少费率、用量按 `$0.00` 计费时，提交会发出警告，但不阻止提交，也不改变定价。
+
+### 修复
+
+- 统计 Antigravity 检查点调用与独立重试，对 Antigravity CLI 分叉会话的共享响应去重，并接受 Antigravity CLI 提交来源修订 3 的纠正用量。
+- 恢复 Codex 孤立分叉的用量且只计一次，保留 Magpie 的模型和定价归因。
+- 改进 Cursor 账单不可用时的回退与旧版分页；不发布不完整的账单窗口，保留本仓 Cookie 安全检查。
+
+### 变更
+
+- 更新双语 README 与 CLI 手册。Web 目录从 67 增至 69 个客户端，本仓 CLI 扫描从 64 增至 66 个。
+- 无新增 SQL 迁移，本地 `CACHE_FORMAT_VERSION` 维持 9。Antigravity 和 Antigravity CLI 使用识别检查点的新缓存命名空间，只有 Antigravity CLI 提交来源修订升到 3。Codex 解析修订从 24 升到 25，TraeCli 从 28 升到 29。
+- 本仓清单版本（Cargo workspace 与 `packages/cli*`）和钉版脚本 ref 分别推进到 `1.1.4` 与 `v1.1.4`。本仓只发布 tag，没有 GitHub Release；`/install.sh` 仍安装上游 `missuo/tokens` 最新发行版二进制（准备本次 tag 时为 v27.5.7）。
+
 ## [1.1.3] - 2026-12-27
 
 ### 新增

@@ -5,6 +5,28 @@
 This file records tags published by this repository. The version line is `1.x`.
 Tags such as `v27.x` belong to upstream `missuo/tokens` and are not releases of this fork.
 
+## [1.1.4] - 2027-01-02
+
+### Added
+
+- Scan Zhanlu (湛卢) SQLite databases as a separate local client and recognize Zhanlu in the site catalog and submissions.
+- Scan Ada’s saved model calls, deduplicate by message ID across forks and clones, and accept Ada submissions. After cleanup, a complete local Ada database can reconcile a date range that still contains at least one Ada contribution.
+- Reconcile Amp thread exports with daily account model summaries via `tokens amp sync --days` (1–365). The fork retains explicit consent for automatic refresh on fresh configurations, caches no prompts or titles, and excludes cloud and daily data from `--replace`.
+- Add `Year` and `Last year` UTC filters to Leaderboard and Teamboard, with matching API periods and year-specific cache keys.
+- Warn on submit when missing model rates leave token usage at `$0.00`, without suppressing submission or changing pricing.
+
+### Fixed
+
+- Count Antigravity checkpoint calls and distinct retries, deduplicate shared Antigravity CLI responses across forks, and accept submission provenance revision 3 for Antigravity CLI corrections.
+- Recover orphaned Codex fork usage once while preserving Magpie model and pricing attribution.
+- Improve Cursor’s billing availability fallback and legacy pagination; do not publish incomplete billing windows. Keep the fork’s Cookie safety checks.
+
+### Changed
+
+- Update bilingual READMEs and CLI guides. The Web catalog grows from 67 to 69 clients; the fork CLI scans 66, up from 64.
+- No new SQL migrations; local `CACHE_FORMAT_VERSION` remains 9. Antigravity and Antigravity CLI use checkpoint-aware cache namespaces; only Antigravity CLI submission provenance advances to 3. Codex parser revision moves from 24 to 25 and TraeCli from 28 to 29.
+- This repository’s manifest versions (Cargo workspace and `packages/cli*`) and pinned script refs advance to `1.1.4` and `v1.1.4`, respectively. This repository publishes tags only, with no GitHub Releases. `/install.sh` still installs the latest upstream `missuo/tokens` release binary (v27.5.7 when preparing this tag).
+
 ## [1.1.3] - 2026-12-27
 
 ### Added
